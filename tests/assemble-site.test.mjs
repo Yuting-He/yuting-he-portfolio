@@ -28,6 +28,9 @@ async function fixture(t) {
     "ui/nested.mjs": 'export const complete = true;',
     "assets/background.svg": "<svg/>",
     "assets/unlinked-source.docx": "editable CV source",
+    "assets/resume.DOC": "older editable copy",
+    "assets/subfolder/draft.DocM": "editable draft",
+    "assets/Yuting_He_CV.pdf": "public CV",
     "vendor/map.css": "body {}",
     "assets/live/forecast.json": JSON.stringify({ generatedAt }),
     "assets/live/snapshots/fixture-v1/overview.json": overview,
@@ -69,8 +72,19 @@ test("assembly follows transitive imports and static assets and publishes matchi
   assert.equal(info.snapshotId, "fixture-v1");
   assert.equal(info.snapshotGeneratedAt, "2026-10-22T20:12:46.515Z");
   assert.equal(info.publicationMode, "saved");
-  assert.ok(!result.files.includes("assets/unlinked-source.docx"));
+  assert.ok(result.files.includes("assets/Yuting_He_CV.pdf"));
+  assert.ok(!result.files.some(path => /\.doc[xm]?$/i.test(path)));
   assert.equal(info.savedDataFreshness, "stale");
+});
+
+test("a local link cannot reintroduce a Word source into the published site", async (t) => {
+  const root = await fixture(t);
+  await writeFile(join(root, "index.html"), '<a href="./assets/Yuting_He_CV.pdf#page=2">CV</a>');
+  assert.ok((await collectSiteFiles(root)).includes("assets/Yuting_He_CV.pdf"));
+  for (const path of ["unlinked-source.docx", "resume.DOC", "subfolder/draft%2EDocM?download"]) {
+    await writeFile(join(root, "index.html"), `<a href="./assets/${path}">CV</a>`);
+    await assert.rejects(collectSiteFiles(root), /Cannot publish a Word document/);
+  }
 });
 
 test("missing module dependencies fail assembly before replacing a prior artifact", async (t) => {
