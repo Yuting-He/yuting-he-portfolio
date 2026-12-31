@@ -12,6 +12,7 @@ const WATT_STATIC_EXTENSIONS = new Set([
 ]);
 const EXCLUDED = new Set(["node_modules", "__pycache__", "tests", "test", "docs", ".cache", ".venv", ".git"]);
 const slash = (value) => value.split(sep).join("/");
+const isWordDocument = path => /\.doc[xm]?$/i.test(path);
 
 function localReference(reference) {
   return reference && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#|\/)/i.test(reference);
@@ -62,6 +63,7 @@ async function staticFiles(root, path, { optional = false, watt = false } = {}) 
   }
   const files = [];
   for (const entry of entries) {
+    if (isWordDocument(entry.name)) continue;
     if (entry.name.startsWith(".") || EXCLUDED.has(entry.name) || watt && /^requirements.*\.txt$/i.test(entry.name)) continue;
     const full = resolve(path, entry.name);
     if (!inside(root, full)) throw new Error(`Static path escapes source root: ${full}`);
@@ -77,8 +79,7 @@ export async function collectSiteFiles(root = ROOT) {
   const required = [".nojekyll", "index.html", "heatwave-demo.html", "LICENSE", "THIRD_PARTY_NOTICES.md"];
   const candidates = [
     ...required.map((path) => resolve(root, path)),
-    // Include editable CV sources only if a page explicitly links to them.
-    ...(await staticFiles(root, resolve(root, "assets"))).filter(path => !/\.docx$/i.test(path)),
+    ...await staticFiles(root, resolve(root, "assets")),
     ...await staticFiles(root, resolve(root, "vendor")),
     ...await staticFiles(root, resolve(root, "watt-hackathon"), { optional: true, watt: true })
   ];
@@ -86,6 +87,7 @@ export async function collectSiteFiles(root = ROOT) {
   const visit = async (path, parent = "site entry") => {
     path = resolve(path);
     if (!inside(root, path)) throw new Error(`Dependency escapes source root: ${parent} → ${path}`);
+    if (isWordDocument(path)) throw new Error(`Cannot publish a Word document linked from ${parent}`);
     if (files.has(path)) return;
     let info;
     try { info = await lstat(path); } catch { throw new Error(`Missing site dependency: ${parent} → ${slash(relative(root, path))}`); }
