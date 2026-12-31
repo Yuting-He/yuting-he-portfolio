@@ -77,7 +77,8 @@ export async function collectSiteFiles(root = ROOT) {
   const required = [".nojekyll", "index.html", "heatwave-demo.html", "LICENSE", "THIRD_PARTY_NOTICES.md"];
   const candidates = [
     ...required.map((path) => resolve(root, path)),
-    ...await staticFiles(root, resolve(root, "assets")),
+    // Include editable CV sources only if a page explicitly links to them.
+    ...(await staticFiles(root, resolve(root, "assets"))).filter(path => !/\.docx$/i.test(path)),
     ...await staticFiles(root, resolve(root, "vendor")),
     ...await staticFiles(root, resolve(root, "watt-hackathon"), { optional: true, watt: true })
   ];

@@ -34,11 +34,12 @@ function renderTrend(unit) {
     ? "Screening-Risiko der ausgewählten Region über die verfügbaren Tage"
     : "Selected region screening risk across available dates";
 
-  if (values.some((value) => !Number.isFinite(value))) {
+  const valid = values.filter(Number.isFinite);
+  if (!valid.length) {
     elements.trendLayer.textContent = isGerman() ? "Unzureichende räumliche Abdeckung" : "Insufficient spatial coverage";
     elements.trendDescription.textContent = isGerman()
-      ? "Es wird kein Verlauf angezeigt, weil weniger als die Hälfte der ausgewählten Region die hinterlegte hydrologische Geometrie schneidet."
-      : "No trend is shown because less than half of the selected region intersects the bundled hydrological geometry.";
+      ? "Für keinen Tag liegen genügend verwertbare Daten vor."
+      : "There is too little usable data to show a trend for any day.";
     elements.trend.replaceChildren(elements.trendSvgTitle, elements.trendDescription);
     return;
   }
@@ -54,11 +55,13 @@ function renderTrend(unit) {
   });
 
   const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index)},${y(value)}`).join(" "));
+  path.setAttribute("d", values.map((value, index) => Number.isFinite(value)
+    ? `${Number.isFinite(values[index - 1]) ? "L" : "M"}${x(index)},${y(value)}` : "").join(" "));
   path.setAttribute("class", "trend-line");
   nodes.push(path);
 
   values.forEach((value, index) => {
+    if (!Number.isFinite(value)) return;
     const dot = document.createElementNS(SVG_NS, "circle");
     dot.setAttribute("cx", x(index));
     dot.setAttribute("cy", y(value));
@@ -91,6 +94,14 @@ function renderTrend(unit) {
   elements.trendTitle.textContent = state.detail === "plain"
     ? isGerman() ? "Wie sich die Situation entwickeln kann" : "How the situation may change"
     : isGerman() ? `${dates.length}-Tage-Risikoverlauf` : `${dates.length}-day risk profile`;
+  if (valid.length < dates.length) {
+    elements.trendLayer.textContent += ` · ${valid.length}/${dates.length}`;
+    const gaps = dates.filter((_, index) => !Number.isFinite(values[index])).map(date => formatDate(date)).join(", ");
+    elements.trendDescription.textContent = isGerman()
+      ? `Zu wenige verwertbare Daten am ${gaps}. Für diese Tage fehlen Werte.`
+      : `Gaps indicate insufficient usable data on ${gaps}.`;
+    return;
+  }
   const peak = Math.max(...values);
   const peakIndex = values.indexOf(peak);
   const currentIndex = dates.indexOf(state.date);
@@ -103,15 +114,9 @@ function renderTrend(unit) {
       : `${LAYERS[state.layer]} ranges from ${Math.min(...values)} to ${peak}. Peak ${peak} on ${formatDate(dates[peakIndex])}; selected date ${formatDate(state.date)} is ${values[currentIndex]}.`;
 }
 
-function stateIdForUnit(unit) {
-  if (unit.level === "state") return unit.id;
-  if (unit.level === "district") return unit.id.slice(0, 3);
-  return unit.feature.__stateId || state.selectedState;
-}
-
 function warningContextForUnit(unit) {
   return warningContextForState(state.liveData.warnings, {
-    stateId: stateIdForUnit(unit),
+    stateId: state.selectedState,
     unitLevel: unit.level,
     selectedDate: state.date
   });
@@ -124,13 +129,37 @@ function warningContextStatus(context) {
 function renderOfficialWarning(unit) {
   const context = warningContextForUnit(unit);
   const stateFeature = state.stateById.get(context.stateId);
-  const presentation = warningPresentation(context, {
-    language: state.language,
-    stateName: stateFeature ? featureName(stateFeature, "state") : context.stateId
-  });
+  const stateName = stateFeature ? featureName(stateFeature, "state") : context.stateId;
+  const presentation = warningPresentation(context, { language: state.language, stateName });
   state.warningContextStatus = warningContextStatus(context);
-  elements.officialWarningHeading.textContent = presentation.heading;
-  elements.officialWarningContext.replaceChildren(...presentation.shared.map((text) => {
+  elements.officialWarningHeading.textContent = `${stateName} · ${presentation.heading}`;
+  const messages = [...presentation.shared];
+  if (unit.level !== "state") {
+    messages.push(isGerman() ? "Die Warngebiete wurden nicht mit der lokalen Auswahl abgeglichen."
+      : "Warning areas have not been matched to this local selection.");
+  }
+  if (unit.level === "basin") {
+    const { stateIds, crossesStates, basis } = state.basinContext;
+    const others = stateIds?.filter((id) => id !== context.stateId)
+      .map((id) => state.stateById.has(id) ? featureName(state.stateById.get(id), "state") : id);
+    if (crossesStates) {
+      messages.push(others?.length
+        ? isGerman()
+          ? `Das Teileinzugsgebiet reicht auch nach ${others.join(", ")}. Diese Ansicht zeigt nur Warnungen für ${stateName}.`
+          : `This sub-basin also extends into ${others.join(", ")}. This view only lists warnings for ${stateName}.`
+        : isGerman() ? "Das Teileinzugsgebiet erstreckt sich über mehrere Bundesländer." : "This sub-basin crosses state boundaries.");
+    }
+    if (basis === "global-overlap") {
+      messages.push(isGerman()
+        ? "Der Link enthielt keine Region. Der Kreis mit der größten Überschneidung bestimmt den Bundeslandkontext."
+        : "The link specified no administrative area. The district with the largest overlap determines the state shown.");
+    } else if (basis === "state-overlap" && state.basinContext.districtIds.length > 1) {
+      messages.push(isGerman()
+        ? "Der Kreis mit der größten Überschneidung im Bundesland ist vorausgewählt. Auf der Karte können Sie den Kreis wechseln."
+        : "The district with the largest overlap in this state is selected. You can change districts on the map.");
+    }
+  }
+  elements.officialWarningContext.replaceChildren(...messages.map((text) => {
     const paragraph = document.createElement("p");
     paragraph.textContent = text;
     return paragraph;
@@ -245,6 +274,25 @@ function radolanText(metrics) {
     : `${metrics.radolanPrecipitation24hMm} mm / rolling 24 h ending ${formatTimestamp(radolan.periodEnd)} | forecast ${metrics.precipitationMm} mm/day`;
 }
 
+function renderQualityNote(metrics, plain) {
+  const excluded = metrics.quarantine || [];
+  elements.qualityNote.hidden = !excluded.length;
+  elements.qualityNote.textContent = "";
+  if (!excluded.length) return;
+  const pct = new Intl.NumberFormat(isGerman() ? "de" : "en", { maximumFractionDigits: 3,
+    roundingMode: "floor" }).format(metrics.effectiveCoveragePct);
+  const message = isGerman()
+    ? `Am ${formatDate(state.date)} wurden Gebiete mit auffälliger Bodenfeuchte ausgeschlossen. Verwertbare Fläche ${pct} %. `
+      + (metrics.available ? "Die Bewertung gilt für die verbleibende Fläche." : "Unter 50 % entfallen Bewertung und Handlungshinweise.")
+    : `On ${formatDate(state.date)}, areas with suspect soil moisture were excluded. Usable coverage is ${pct}%. `
+      + (metrics.available ? "The score covers the remaining area." : "Below 50% we withhold the score and guidance.");
+  elements.qualityNote.textContent = plain ? message : message + " " + excluded.map(item => {
+    const displayed = Number(item.value.toFixed(6));
+    const value = displayed > item.expected.max ? displayed : item.value;
+    return `HYBAS ${item.basinId} · ${value} ${item.unit} > ${item.expected.max} ${item.unit}`;
+  }).join(" · ");
+}
+
 function renderDetails() {
   const unit = selectedUnit();
   const metrics = metricsForUnit(unit.level, unit.id);
@@ -284,7 +332,7 @@ function renderDetails() {
       : isGerman()
         ? "Dies ändert die Priorität der Empfehlungen, nicht den zugrunde liegenden Umweltindex."
         : "This changes the recommendation priority, not the underlying environmental score.";
-  if (state.audience === "farmers") {
+  if (metrics.available && state.audience === "farmers") {
     elements.personalisationSummary.hidden = false;
     elements.personalisationSummary.textContent = isGerman()
       ? `Schwerpunkt: ${localizedProfile("farmGoals", metrics.farmGoal, FARM_GOALS[metrics.farmGoal].label)}. ` +
@@ -292,7 +340,7 @@ function renderDetails() {
         `${localizedProfile("stages", metrics.stage, metrics.stageLabel)}${metrics.stageAuto ? " aus dem ausgewählten Datum geschätzt" : " manuell ausgewählt"}. ${focusStatus}`
       : `Advice focus: ${FARM_GOALS[metrics.farmGoal].label}. Personalised for ${metrics.cropLabel}, ` +
         `${metrics.stageLabel.toLowerCase()}${metrics.stageAuto ? " estimated from the selected date" : " selected manually"}. ${focusStatus}`;
-  } else if (state.audience === "gardeners") {
+  } else if (metrics.available && state.audience === "gardeners") {
     elements.personalisationSummary.hidden = false;
     elements.personalisationSummary.textContent = isGerman()
       ? `Schwerpunkt: ${localizedProfile("gardenGoals", metrics.gardenGoal, metrics.gardenGoalLabel)}. ` +
@@ -305,9 +353,19 @@ function renderDetails() {
     elements.personalisationSummary.textContent = "";
   }
   renderOfficialWarning(unit);
+  renderQualityNote(metrics, plain);
   if (!metrics.available) {
     elements.riskLevel.textContent = isGerman() ? "Nicht verfügbar" : "Unavailable";
-    if (plain) {
+    if (metrics.quarantine?.length) {
+      elements.regionSummary.textContent = isGerman()
+        ? "Die verbleibenden Daten reichen für eine lokale Bewertung nicht aus."
+        : "Too little usable data remains for a local assessment.";
+      elements.signalList.replaceChildren(
+        appendSignal(isGerman() ? "Verwendete Einzugsgebiete" : "Basins used", metrics.basinCount),
+        appendSignal(isGerman() ? "Ausgeschlossene Einzugsgebiete" : "Basins excluded", metrics.quarantine.length),
+        appendSignal(isGerman() ? "Amtliche Quelle" : "Official source", isGerman()
+          ? "DWD und zuständige lokale Behörde nutzen" : "Check DWD and your local authority."));
+    } else if (plain) {
       elements.regionSummary.textContent = isGerman()
         ? "Es liegen nicht genügend verlässliche lokale Informationen vor, um für dieses Gebiet ein Entscheidungssignal abzuleiten."
         : "There is not enough reliable local information to translate this area into a decision signal.";

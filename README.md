@@ -7,12 +7,24 @@ Personal portfolio for environmental engineering, statistics, geospatial NatCat 
 
 ## Portfolio presentation
 
-The homepage leads with HeatLens, followed by GridScout, then experience, education, skills and contact. The other three research/workflow projects remain in an expandable reading section; no unavailable demo or source links are implied. Both featured images are real application captures, explicitly saved views rather than a current conditions display. The HeatLens map capture retains OpenStreetMap attribution. Existing portfolio anchors, including the HeatLens return target `index.html#projects`, remain stable.
+The static homepage presents HeatLens, GridScout and the drought study, followed by additional work, background and contact details. All three projects and their case notes work without JavaScript. The two application images show saved interfaces. The drought diagram illustrates validation designs.
 
-The existing geospatial hero is served as WebP through a responsive `<picture>`: 219,210 bytes on desktop and 174,692 on mobile, compared with the original 2,753,442-byte PNG. Project screenshots have 720/1280-pixel `srcset` alternatives, fixed aspect ratios and lazy loading. Mobile navigation remains visible without a menu script; anchor offsets, keyboard focus, reduced motion and 360/390/430-pixel layouts are checked in the browser suite. The page adds no JavaScript or external font requests.
+`portfolio.js` lets visitors choose a reading order using the URL. The homepage loads no live weather data and uses no preference storage. The browser suite covers back and forward navigation, keyboard controls, fragment links and eight viewport widths from 320 to 1366 pixels.
+
+| Entry | First project |
+| --- | --- |
+| `index.html` | HeatLens Germany |
+| `index.html?focus=risk` | Munich district and basin overlaps |
+| `index.html?focus=ml` | Drought prediction and validation, with the note at `#research` |
+| `index.html?focus=tools` | GridScout simulated inspection |
+
+Regenerate the Munich figure with `node scripts/build-portfolio-map.mjs` after changing the regional boundaries or crosswalk. The drawing uses simplified shapes and the percentages come from the exact-area crosswalk. The test suite checks the published SVG against these inputs.
 
 The general public CV is `assets/Yuting_He_CV.pdf`, with only the contact channels already shown on the homepage. Degree and experience details come from the existing CV; the expected February 2027 M.Sc. graduation was confirmed directly by Yuting. Rebuild it manually with `python scripts/build-public-cv.py` in an environment with ReportLab, then render and review both pages before replacing the published file. Python is not needed to build or serve the website.
+
 ## HeatLens capabilities
+
+The [release guide](docs/heatlens-release.md#local-exclusions) describes how HeatLens isolates individual basin-days with suspect soil moisture. Coverage and guidance are recalculated locally. The source values stay in the original snapshot for inspection.
 
 - live DWD ICON forcing plus ICON-D2/EU/Global daily ensemble means and hourly member standard deviations
 - matched DWD station-temperature bias/MAE and RADOLAN rolling 24-hour precipitation checks
@@ -89,9 +101,9 @@ npm run refresh-data
 
 The ingestion job queries forecast and observation sources in rate-limited batches, decodes HDF5 / NetCDF4 grids, validates all 614 basins and nine dates, and atomically replaces `assets/live/forecast.json`. UFZ v2 uses a geographic 0.015625-degree grid, with separate timestamps for 14-day-mean SMI and daily plant-available water. The source URLs and version are retained in the snapshot.
 
-GitHub Actions refreshes data every six hours and on manual dispatch. Those runs must pass the strict real-clock publication check: a newly generated snapshot, today's Berlin forecast window and each required source's raw timestamp. Failed live refreshes fail the workflow and preserve the previous Pages release. Ordinary pushes and pull requests reuse the validated public snapshot, with an explicitly reported repository fallback if needed; `--saved` validates the saved record without changing its generation/source times. Expired saved values remain visibly expired and cannot generate current advice. This lets code updates proceed independently of upstream availability. Pull requests run the same model, browser and assembly checks without deploying. Every attempt retains refresh/reuse/publication diagnostics. GitHub may disable scheduled workflows after inactivity; re-enable the workflow in Actions if its state is `disabled_inactivity`, then run it manually and verify a successful Pages deployment.
+The scheduled six-hour and manual runs collect new data. Pushes to main reuse a consistent public snapshot or the most recent verified production archive. A pull request uses the repository sample offline and cannot deploy. Both paths validate the actual candidate before building. Current advice pauses as soon as a required source expires or the Berlin forecast day changes.
 
-After Pages deployment, the runner checks the public site with `node scripts/verify-live-site.mjs`, using only Node.js and the checked-out application modules. It verifies the exact commit and immutable snapshot produced by that run, the homepage/HeatLens/two GridScout pages, all eleven HeatLens JavaScript modules and both stylesheets against the checkout, immutable overview/regional SHA-256 values, shared source metadata, and the complete 614-basin/nine-day forecast contract. Commit or snapshot propagation and transient network failures have at most six 15-second attempts with five-second pauses; missing files, changed content or mixed versions fail verification. Saved deployments retain and report their genuine age; live deployments must still pass the real-clock source limits. The `heatlens-live-site-verification` artifact contains `artifacts/live-site-verification.json` even on verification failure. Browser regression checks use the Chromium headless shell in CI to avoid downloading the unused headed browser.
+Before uploading and again before deploying, the workflow checks the assembled candidate against the latest known production clocks. The public check compares the expected commit, snapshot, pages, frontend files, images, CV, full forecast, national overview and all 16 state bundles. Only verified inputs enter the recovery archive. See the [release and recovery guide](docs/heatlens-release.md) for diagnostic files, midnight handling and rollback procedures.
 
 The client initially requests only `assets/live/manifest.json` and its immutable national overview. Regional geometry, exact overlap weights and complete dependent basin records load on demand. Cross-border records are never assigned by centroid: the crosswalk maps 604 of the 614 available basins; the remaining ten keep their unassigned status. Display, model and snapshot versions remain separate. A failed regional request preserves the existing view; retry bypasses any cached error response. New snapshots are offered in-page and applied atomically while preserving valid user selections. A copied view URL follows available data; JSON export records the exact immutable snapshot ID.
 
@@ -116,6 +128,7 @@ The script projects the GISCO and HydroBASINS layers to ETRS89 / LAEA Europe (EP
 - `heatwave-state.js` - validated shareable view state and dynamic date resolution
 - `heatwave-warnings.js` - independent warning freshness, state scope and English/German explanations
 - `heatwave-data.js` - versioned data client, integrity checks and role-specific effective context
+- `heatwave-navigation.js`, `heatwave-freshness.js` - cross-state selection, Berlin calendar and shared source policy
 - `heatwave-spatial.js` - spatial indexes, exact weights and cached regional calculation
 - `heatwave-results.js`, `heatwave-controls.js` - result/evidence rendering and keyboard location search
 - `assets/live/forecast.json` - last validated operational snapshot
@@ -123,14 +136,16 @@ The script projects the GISCO and HydroBASINS layers to ETRS89 / LAEA Europe (EP
 - `scripts/grid-sources.mjs` - UFZ, DWD soil WCS, and RADOLAN HDF5 adapters
 - `scripts/check-live-freshness.mjs` - real-clock publication gate and refresh diagnostic summary
 - `scripts/build-heatlens-assets.mjs` - reproducible default overview and regional bundle generation
-- `scripts/reuse-published-data.mjs` - saved snapshot reuse with explicit provenance and fallback
+- `scripts/validate-candidate.mjs` - basin catalogue, weather ranges and candidate diagnostics
+- `scripts/reuse-published-data.mjs`, `scripts/last-release.mjs` - production input reuse and rollback protection
+- `scripts/release-clock.mjs` - bounded midnight wait and a single recovery signal
 - `scripts/assemble-site.mjs` - dependency-traced atomic assembly, manifest integrity and build metadata
 - `scripts/verify-live-site.mjs` - post-deployment public HTTP, source metadata and exact-version verification without data-adapter dependencies
 - `playwright.config.mjs`, `tests/browser/` - real browser workflow and failure-recovery regression checks
 - `scripts/dwd-stations.mjs` - DWD station discovery and temperature-observation adapter
 - `scripts/build_spatial_crosswalk.py` - reproducible exact-area spatial ETL
 - `tests/` - model, live-data, spatial, state, and page-contract checks
-- `.github/workflows/pages.yml` - six-hour refresh, test, and Pages deployment
+- `.github/workflows/pages.yml`, `.github/workflows/pages-attempt.yml` - serialized refresh, test, verification and recovery
 
 ## License and attribution
 

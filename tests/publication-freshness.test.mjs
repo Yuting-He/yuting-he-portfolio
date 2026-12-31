@@ -111,7 +111,10 @@ test("saved publication still rejects future clocks, malformed date windows and 
     (copy) => { copy.generatedAt = new Date(now + 3_600_000).toISOString(); },
     (copy) => { copy.forecast.dates[3] = copy.forecast.dates[2]; },
     (copy) => { copy.soilMoisture.ufz.validAt = new Date(now + 3 * 3_600_000).toISOString(); },
-    (copy) => { copy.basins[0].context.ufzTopsoilSmi = null; }
+    (copy) => { copy.basins[0].context.ufzTopsoilSmi = null; },
+    (copy) => { copy.sourceFreshness.sources.ufz.maximumAgeHours = 1000; },
+    (copy) => { copy.sourceFreshness.sources.radolan.validAt = copy.generatedAt; },
+    (copy) => { delete copy.sourceFreshness; }
   ]) {
     const copy = structuredClone(dataset);
     damage(copy);
@@ -121,16 +124,16 @@ test("saved publication still rejects future clocks, malformed date windows and 
   }
 });
 
-test("saved-data summary clearly reports reuse, original date and repository fallback", () => {
+test("saved-data summary clearly reports reuse, original date and archive fallback", () => {
   const summary = formatRefreshSummary(null, {
     mode: "saved", status: "ready", generatedAt: "2026-10-22T20:12:46.515Z", freshnessStatus: "stale", sources: {}
   }, { refresh: "skipped", reuse: "success", publication: "success" }, {
-    origin: "repository-fallback", fallbackReason: "Published snapshot returned HTTP 503"
+    origin: "verified-archive", fallbackReason: "Published snapshot returned HTTP 503"
   });
   assert.match(summary, /Reused saved snapshot/);
   assert.match(summary, /original generation time preserved/i);
   assert.match(summary, /2026-10-22T20:12:46.515Z/);
-  assert.match(summary, /repository-fallback/);
+  assert.match(summary, /verified-archive/);
   assert.match(summary, /HTTP 503/);
   assert.match(summary, /\*\*stale\*\*/);
   assert.doesNotMatch(summary, /No new site is published/);

@@ -2,36 +2,17 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { AUDIENCES, MODEL_VERSION, aggregatePredictions, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { AUDIENCES, MODEL_VERSION, MAX_ISOLATED_BASINS, aggregateRegion, buildLiveBasinPrediction, districtProfile } from "../heatwave-model.js";
 import { DEFAULT_CONTEXT } from "../heatwave-data.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const collection = (features) => ({ type: "FeatureCollection", features });
-const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
-export function districtProfile(feature) {
-  const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
-  const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
-  return { exposure: city ? 70 : 50, cropSensitivity: city ? 25 : 65 };
-}
+export { districtProfile };
 
-export function regionalMetrics(predictions, records, profile, audience) {
-  const weighted = records.map((record) => {
-    const prediction = predictions.get(String(record.HYBAS_ID));
-    if (!prediction) throw new Error(`Missing basin prediction ${record.HYBAS_ID}`);
-    return { ...prediction, area: record.overlap_km2 };
-  });
-  const metrics = aggregatePredictions(weighted, { audience, ...profile, ...DEFAULT_CONTEXT });
-  const overlapArea = records.reduce((sum, record) => sum + record.overlap_km2, 0);
-  const districtAreas = new Map(records.map((record) => [record.NUTS_ID, record.district_area_km2]));
-  const targetArea = [...districtAreas.values()].reduce((sum, area) => sum + area, 0);
-  metrics.spatialCoverage = Math.round(clamp(overlapArea / targetArea * 100, 0, 100));
-  metrics.available = metrics.spatialCoverage >= 50 && metrics.completeness >= 85;
-  if (!metrics.available) {
-    for (const key of ["impactScore", "heatScore", "dryStressScore", "wetStressScore"]) metrics[key] = null;
-  }
-  return metrics;
+export function regionalMetrics(predictions, records, profile, audience, districtProfiles) {
+  return aggregateRegion(predictions, records, { audience, ...profile, ...DEFAULT_CONTEXT, districtProfiles });
 }
 
 export function createHeatlensPayloads({ dataset, states, districts, basins, crosswalk }) {
@@ -60,24 +41,34 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
       name: feature.properties.NAME_LATN || feature.properties.NUTS_NAME }))
   ];
   const primaryOverlap = new Map();
+  const statesByBasin = new Map();
   for (const record of crosswalk) {
     const id = String(record.HYBAS_ID);
+    if (!statesByBasin.has(id)) statesByBasin.set(id, new Set());
+    statesByBasin.get(id).add(record.NUTS_ID.slice(0, 3));
     if (!primaryOverlap.has(id) || record.overlap_km2 > primaryOverlap.get(id).overlap_km2) primaryOverlap.set(id, record);
   }
   const basinIndex = basins.features.map((feature) => {
     const id = String(feature.properties.HYBAS_ID);
     const record = primaryOverlap.get(id);
-    return { id, stateId: record?.NUTS_ID.slice(0, 3) || null, districtId: record?.NUTS_ID || null };
+    return { id, stateId: record?.NUTS_ID.slice(0, 3) || null, districtId: record?.NUTS_ID || null,
+      stateIds: [...(statesByBasin.get(id) || [])].sort() };
   });
   const predictionsByDate = new Map(dataset.forecast.dates.map((date, index) => [date,
     new Map(dataset.basins.map((basin) => [String(basin.id), buildLiveBasinPrediction({ id: basin.id, properties: basinById.get(String(basin.id)).properties },
       { ...basin.context, ...basin.days[index] })]))]));
+  const quarantine = [...predictionsByDate.values()].flatMap(predictions =>
+    [...predictions.values()].filter(item => item.exclusion).map(item => item.exclusion));
+  if (new Set(quarantine.map(item => item.basinId)).size > MAX_ISOLATED_BASINS) {
+    throw new Error("Too many basins require isolation");
+  }
   const profiles = {};
   const metricsByState = {};
   const bundles = new Map();
   for (const stateFeature of stateFeatures) {
     const stateId = stateFeature.properties.NUTS_ID;
     const stateDistricts = districts.features.filter((feature) => feature.properties.NUTS_ID.startsWith(stateId));
+    const districtProfiles = new Map(stateDistricts.map(feature => [feature.properties.NUTS_ID, districtProfile(feature)]));
     const records = crosswalk.filter((record) => record.NUTS_ID.startsWith(stateId));
     if (!records.length) throw new Error(`Missing exact overlap weights for ${stateId}`);
     const districtWeights = new Map();
@@ -90,7 +81,7 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
     };
     metricsByState[stateId] = Object.fromEntries(Object.keys(AUDIENCES).map((audience) => [audience,
       Object.fromEntries([...predictionsByDate].map(([date, predictions]) => [date,
-        regionalMetrics(predictions, records, profiles[stateId], audience)]))]));
+        regionalMetrics(predictions, records, profiles[stateId], audience, districtProfiles)]))]));
     const basinIds = [...new Set(records.map((record) => String(record.HYBAS_ID)))];
     bundles.set(stateId, { schema: "heatlens-state/v1", ...identity, stateId,
       districts: collection(stateDistricts), basins: collection(basinIds.map((id) => basinById.get(id))),
@@ -98,7 +89,7 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
       livePayload: { ...metadata, basins: basinIds.map((id) => liveById.get(id)) } });
   }
   const overview = { schema: "heatlens-overview/v1", ...identity, states: collection(stateFeatures),
-    locations, basinIndex, metadata, defaultContext: DEFAULT_CONTEXT, profiles, metricsByState };
+    locations, basinIndex, metadata, quarantine, defaultContext: DEFAULT_CONTEXT, profiles, metricsByState };
   // Hash the actual derived products: a builder change can never overwrite an
   // immutable URL even when the upstream snapshot and model version stay equal.
   const contentHash = digest(JSON.stringify({ overview, bundles: [...bundles] }));
@@ -130,7 +121,7 @@ export async function buildHeatlensAssets({ root = ROOT, snapshotPath = resolve(
   const manifest = { schema: "heatlens-manifest/v1", snapshotId, modelVersion: MODEL_VERSION,
     generatedAt: dataset.generatedAt, forecastDates: dataset.forecast.dates,
     basinCount: dataset.basins.length, mappedBasinCount: new Set(crosswalk.map((record) => String(record.HYBAS_ID))).size,
-    districtCount: districts.features.length,
+    districtCount: districts.features.length, quarantine: overview.quarantine,
     overview: overviewReference, states: stateReferences };
   const manifestPath = resolve(outputDirectory, "manifest.json");
   // Publish the pointer last: consumers can never discover half-written assets.

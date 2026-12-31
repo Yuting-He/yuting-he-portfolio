@@ -1,14 +1,10 @@
 import { createReadStream, existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
+import { extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { once } from "node:events";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-if (!existsSync(join(root, "assets/live/manifest.json"))) {
-  const { buildHeatlensAssets } = await import("./build-heatlens-assets.mjs");
-  await buildHeatlensAssets();
-}
-const port = Number(process.env.PORT || 4173);
 const mimeTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -22,7 +18,7 @@ const mimeTypes = {
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 };
 
-createServer((request, response) => {
+function serve(request, response) {
   const requestPath = decodeURIComponent((request.url || "/").split("?")[0]);
   const relativePath = requestPath === "/" ? "index.html" : requestPath.replace(/^\/+/, "");
   const filePath = normalize(join(root, relativePath));
@@ -37,7 +33,20 @@ createServer((request, response) => {
     "Content-Type": mimeTypes[extname(filePath)] || "application/octet-stream",
     "Cache-Control": "no-store"
   });
-  createReadStream(filePath).pipe(response);
-}).listen(port, "127.0.0.1", () => {
-  console.log(`HeatLens preview: http://127.0.0.1:${port}/`);
-});
+  createReadStream(filePath).on("error", () => response.destroy()).pipe(response);
+}
+
+export async function startPreview(port) {
+  if (!existsSync(join(root, "assets/live/manifest.json"))) {
+    const { buildHeatlensAssets } = await import("./build-heatlens-assets.mjs");
+    await buildHeatlensAssets();
+  }
+  const server = createServer(serve).listen(port, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const server = await startPreview(Number(process.env.PORT || 4173));
+  console.log(`HeatLens preview: http://127.0.0.1:${server.address().port}/`);
+}

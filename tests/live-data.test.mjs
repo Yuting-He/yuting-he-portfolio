@@ -8,7 +8,8 @@ import {
   summarizeForecastResponse,
   validateLiveDataset
 } from "../scripts/fetch-live-data.mjs";
-import { aggregatePredictions, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { aggregateRegion, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { candidateQuality } from "../scripts/validate-candidate.mjs";
 
 const snapshot = JSON.parse(await readFile(new URL("../assets/live/forecast.json", import.meta.url), "utf8"));
 const crosswalk = JSON.parse(await readFile(new URL("../assets/basin-nuts3-crosswalk.json", import.meta.url), "utf8"));
@@ -92,32 +93,14 @@ test("refresh rejects even one missing context field required by the browser", (
 });
 
 test("published weather values stay within broad physical guardrails", () => {
-  for (const basin of snapshot.basins) {
-    for (const day of basin.days) {
-      assert.ok(day.tmaxC >= -60 && day.tmaxC <= 60);
-      assert.ok(day.tminC >= -70 && day.tminC <= 50);
-      assert.ok(day.apparentMaxC >= -70 && day.apparentMaxC <= 70);
-      assert.ok(day.precipitationMm >= 0 && day.precipitationMm <= 500);
-      assert.ok(day.precipitation1hMaxMm >= 0 && day.precipitation1hMaxMm <= 200);
-      assert.ok(day.et0Mm >= 0 && day.et0Mm <= 20);
-      assert.ok(day.vpdMaxKpa >= 0 && day.vpdMaxKpa <= 12);
-      assert.ok(day.soilMoistureM3M3 >= 0 && day.soilMoistureM3M3 <= 0.8);
-      assert.ok(day.completeness >= 85);
-      if (snapshot.forecast.dates.indexOf(day.date) >= snapshot.forecast.pastDays) {
-        assert.ok(day.ensembleMemberCount === 20 || day.ensembleMemberCount === 40);
-        assert.ok(day.ensemblePeakHourTemperatureSdC >= 0 && day.ensemblePeakHourTemperatureSdC <= 15);
-        assert.ok(day.ensembleMaxHourlyPrecipitationSdMm >= 0);
-      }
-    }
-    assert.ok(basin.context.ufzTopsoilSmi >= 0 && basin.context.ufzTopsoilSmi <= 1);
-    assert.ok(basin.context.ufzTotalSmi >= 0 && basin.context.ufzTotalSmi <= 1);
-    assert.ok(basin.context.ufzPlantAvailableWaterPct >= 0);
-    assert.ok(basin.context.radolanPrecipitation24hMm >= 0);
-    assert.ok(Number.isFinite(basin.context.dwdLatestTemperatureC));
-  }
+  const { quarantine, ...quality } = candidateQuality(snapshot);
+  assert.deepEqual(quality, { basinCount: 614, basinDays: 5526, issueCount: 0, issues: [] });
+  assert.deepEqual(quarantine.map(item => [item.basinId, item.date, item.value]),
+    snapshot.forecast.dates.flatMap((date, index) => snapshot.basins.filter(basin => basin.days[index].soilMoistureM3M3 > 0.8)
+      .map(basin => [String(basin.id), date, basin.days[index].soilMoistureM3M3])));
 });
 
-test("every district and state aggregates to finite live scores on every date", () => {
+test("all districts and states use valid overlaps and withhold scores below the coverage threshold", () => {
   const recordsByDistrict = new Map();
   const recordsByState = new Map();
   for (const record of crosswalk) {
@@ -137,15 +120,36 @@ test("every district and state aggregates to finite live scores on every date", 
     ]));
     for (const groups of [recordsByDistrict, recordsByState]) {
       for (const records of groups.values()) {
-        const metrics = aggregatePredictions(records.map((record) => ({
-          ...predictions.get(String(record.HYBAS_ID)),
-          area: record.overlap_km2
-        })));
+        const metrics = aggregateRegion(predictions, records);
+        const target = [...new Map(records.map(row => [row.NUTS_ID, row.district_area_km2])).values()].reduce((a,b) => a+b);
+        const usable = records.filter(row => !predictions.get(String(row.HYBAS_ID)).exclusion)
+          .reduce((sum, row) => sum + row.overlap_km2, 0);
+        assert.equal(metrics.available, usable / target >= 0.5);
         for (const score of [metrics.heatScore, metrics.dryStressScore, metrics.wetStressScore, metrics.impactScore]) {
-          assert.ok(Number.isFinite(score) && score >= 0 && score <= 100);
+          if (metrics.available) assert.ok(Number.isFinite(score) && score >= 0 && score <= 100);
+          else assert.equal(score, null);
         }
       }
     }
+  }
+});
+
+test("daily moisture reaches both screening thresholds without presentation rounding", () => {
+  const sample = structuredClone(snapshot);
+  const basin = sample.basins[0];
+  const date = basin.days[0].date;
+  for (const [value, isolated, invalid] of [
+    [0.8, false, false], [0.8004, true, false], [1, true, false], [1.0004, false, true], [-0.0004, false, true]
+  ]) {
+    const hourly = { time: Array.from({ length: 24 }, (_, i) => date + "T" + String(i).padStart(2, "0") + ":00") };
+    for (const layer of ["3_to_9", "9_to_27", "27_to_81"]) hourly["soil_moisture_" + layer + "cm"] = Array(24).fill(value);
+    const [day] = summarizeForecastResponse({ daily: { time: [date] }, hourly });
+    assert.equal(day.soilMoistureM3M3, value);
+    basin.days[0].soilMoistureM3M3 = day.soilMoistureM3M3;
+    const { quarantine, issues } = candidateQuality(sample);
+    const matches = item => item.basinId === String(basin.id) && item.date === date && item.field === "soilMoistureM3M3";
+    assert.equal(quarantine.find(matches)?.value, isolated ? value : undefined);
+    assert.equal(issues.some(matches), invalid);
   }
 });
 
@@ -171,7 +175,7 @@ test("hourly VPD and root-zone soil moisture are summarized without invented fie
   const [day] = summarizeForecastResponse(response);
   assert.equal(day.vpdMaxKpa, 2.1);
   assert.equal(day.precipitation1hMaxMm, 6.4);
-  assert.equal(day.soilMoistureM3M3, 0.255);
+  assert.ok(Math.abs(day.soilMoistureM3M3 - (0.19 * 6 + 0.23 * 18 + 0.27 * 54) / 78) < 1e-14);
   assert.equal(day.waterBalance3dMm, -5);
   assert.equal(day.completeness, 100);
 });

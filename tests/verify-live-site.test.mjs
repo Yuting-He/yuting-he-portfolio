@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildHeatlensAssets } from "../scripts/build-heatlens-assets.mjs";
@@ -22,7 +22,7 @@ test.before(async () => {
     defaults.set(path, await readFile(resolve(ROOT, path)));
   }
   defaults.set("assets/live/manifest.json", Buffer.from(JSON.stringify(manifest)));
-  for (const reference of [manifest.overview, manifest.states.DE2]) {
+  for (const reference of [manifest.overview, ...Object.values(manifest.states)]) {
     defaults.set(`assets/live/${reference.url}`, await readFile(resolve(directory, "data", reference.url)));
   }
   defaults.set("build-info.json", Buffer.from(JSON.stringify({ schema: "heatlens-site-build/v1", commit: COMMIT,
@@ -65,7 +65,8 @@ test("deployed saved data verifies genuine builder hashes, pages and all modules
   assert.equal(report.generatedAt, manifest.generatedAt);
   assert.equal(report.basinCount, 614);
   assert.equal(report.forecastDates.length, 9);
-  assert.equal(report.files.filter((file) => file.path.endsWith(".js")).length, 11);
+  assert.deepEqual(report.files.filter((file) => file.path.endsWith(".js")).map((file) => file.path),
+    VERIFIED_FRONTEND_FILES.filter((file) => file.endsWith(".js")));
   assert.equal(report.overviewIntegrityVerified, true);
   assert.equal(report.regionalIntegrityVerified, true);
   assert.equal(report.binaryFiles.length, 7);
@@ -86,6 +87,25 @@ test("a live deployment passes only with current source clocks", async () => {
   const stale = await run({ files });
   assert.equal(stale.report.status, "failed");
   assert.match(stale.report.error.message, /real-clock freshness/);
+});
+
+test("only complete public read-back creates the four-file recovery archive", async () => {
+  const archiveDir = resolve(directory, "saved");
+  const { report } = await run({ archiveDir });
+  assert.equal(report.status, "success", JSON.stringify(report.error));
+  assert.equal(report.verifiedStates.length, 16);
+  for (const filename of ["build-info.json", "manifest.json", "forecast.json", "live-site-verification.json"]) {
+    const saved = JSON.parse(await readFile(resolve(archiveDir, filename), "utf8"));
+    if (filename === "forecast.json") {
+      assert.equal(createHash("sha256").update(JSON.stringify(saved)).digest("hex"), report.forecastSha256);
+    } else assert.equal(saved.snapshotId, manifest.snapshotId);
+  }
+  const corrupt = new Map(defaults);
+  const rejected = resolve(directory, "unverified");
+  corrupt.set("assets/live/" + manifest.states.DE1.url, Buffer.from("truncated"));
+  const failed = await run({ files: corrupt, archiveDir: rejected });
+  assert.equal(failed.report.status, "failed");
+  await assert.rejects(readFile(resolve(rejected, "forecast.json")), { code: "ENOENT" });
 });
 
 test("an old Pages commit is retried until the expected deployment is visible", async () => {
@@ -189,6 +209,46 @@ test("validly hashed overview data still must retain the full snapshot's actual 
   const { report } = await run({ files });
   assert.equal(report.status, "failed");
   assert.match(report.error.message, /source metadata differs/);
+});
+
+test("validly hashed state scores have to account for every declared exclusion", async () => {
+  const files = new Map(defaults);
+  const dataset = json(files, "assets/live/forecast.json");
+  const basin = dataset.basins.find(row => String(row.id) === "2080475400");
+  basin.days[4].soilMoistureM3M3 = 0.804;
+  const snapshotPath = resolve(directory, "isolated.json");
+  const outputDirectory = resolve(directory, "isolated");
+  setJson(files, "assets/live/forecast.json", dataset);
+  await writeFile(snapshotPath, JSON.stringify(dataset));
+  const next = await buildHeatlensAssets({ root: ROOT, outputDirectory, snapshotPath });
+  const { snapshotId } = next;
+  setJson(files, "build-info.json", { ...json(files, "build-info.json"), snapshotId });
+  setJson(files, "assets/live/manifest.json", next);
+  for (const ref of [next.overview, next.states.DE2]) {
+    files.set("assets/live/" + ref.url, await readFile(resolve(outputDirectory, ref.url)));
+  }
+  const options = { files, expectedSnapshotId: snapshotId };
+  assert.equal((await run(options)).report.status, "success");
+  const path = "assets/live/" + next.overview.url;
+  const overview = json(files, path);
+  overview.metricsByState.DE2.residents[basin.days[4].date].effectiveCoveragePct = 100;
+  setJson(files, path, overview);
+  next.overview.bytes = files.get(path).length;
+  next.overview.sha256 = createHash("sha256").update(files.get(path)).digest("hex");
+  setJson(files, "assets/live/manifest.json", next);
+  const { report } = await run(options);
+  assert.equal(report.status, "failed");
+  assert.match(report.error.message, /Incorrect local coverage/);
+});
+
+test("an undeclared local exclusion blocks publication verification", async () => {
+  const files = new Map(defaults);
+  const dataset = json(files, "assets/live/forecast.json");
+  dataset.basins[0].days[3].soilMoistureM3M3 = 0.804;
+  setJson(files, "assets/live/forecast.json", dataset);
+  const { report } = await run({ files });
+  assert.equal(report.status, "failed");
+  assert.match(report.error.message, /isolation list/);
 });
 
 test("missing basin records, relaxed source policy and future generation cannot pass saved publication verification", async () => {

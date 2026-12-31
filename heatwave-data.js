@@ -145,6 +145,9 @@ export function createHeatlensDataClient({
     const options = optionsAndManifest(value);
     const manifest = options.manifest || await checkManifest(options);
     const overview = await loadAsset(manifest.overview, manifest, "heatlens-overview/v1", options);
+    if (!Array.isArray(manifest.quarantine) || JSON.stringify(overview.quarantine) !== JSON.stringify(manifest.quarantine)) {
+      throw new Error("HeatLens isolation metadata does not match the manifest");
+    }
     if (!Array.isArray(overview.states?.features) || !Array.isArray(overview.locations) ||
         overview.metadata?.generatedAt !== manifest.generatedAt ||
         overview.metadata?.forecast?.dates?.join() !== manifest.forecastDates.join()) {

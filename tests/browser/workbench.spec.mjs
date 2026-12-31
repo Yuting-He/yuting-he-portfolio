@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buildHeatlensAssets } from "../../scripts/build-heatlens-assets.mjs";
 import { createHash } from "node:crypto";
+import { nextBerlinMidnight } from "../../heatwave-freshness.js";
 
 const manifestPath = new URL("../../assets/live/manifest.json", import.meta.url);
 const transparentTile = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64");
@@ -55,7 +58,7 @@ async function chooseMunichCity(page) {
 }
 
 async function expectAppropriateGuidance(page) {
-  const historical = /Historical interpretation/.test(await page.locator("#action-heading-label").innerText());
+  const historical = /Historical interpretation/.test(await page.locator("#action-heading-label").textContent());
   const stale = /(?:^|\s)stale(?:\s|$)/.test(await page.locator("#live-status-badge").getAttribute("class") || "");
   if (historical) {
     // A very old repository fallback may have an entirely past date window.
@@ -68,6 +71,66 @@ async function expectAppropriateGuidance(page) {
     await expect(page.locator("#data-status-value")).toContainText(/out of date|stale/i);
   } else await expect(page.locator("#action-list li").first()).toBeVisible();
 }
+
+test("isolated days leave gaps and preserve warnings, unaffected dates and transparent exports", async ({ page }, testInfo) => {
+  const raw = JSON.parse(await readFile(new URL("forecast.json", manifestPath), "utf8"));
+  const basin = raw.basins.find(row => String(row.id) === "2080023950");
+  basin.days[7].soilMoistureM3M3 = 0.802;
+  basin.days[8].soilMoistureM3M3 = 0.805;
+  const outputDirectory = testInfo.outputPath("isolated");
+  const snapshotPath = testInfo.outputPath("input.json");
+  await writeFile(snapshotPath, JSON.stringify(raw));
+  const isolated = await buildHeatlensAssets({ outputDirectory, snapshotPath });
+  await page.route("**/assets/live/**", route => route.fulfill({ contentType: "application/json",
+    path: join(outputDirectory, new URL(route.request().url()).pathname.split("/assets/live/")[1]) }));
+  await page.clock.setFixedTime(new Date(raw.generatedAt));
+  const open = async query => {
+    await page.goto(`/heatwave-demo.html?lang=en&date=${isolated.forecastDates[7]}&${query}`);
+    await ready(page);
+  };
+  const download = async () => {
+    const saved = page.waitForEvent("download");
+    await page.locator("#export-view").click();
+    return JSON.parse(await readFile(await (await saved).path(), "utf8"));
+  };
+  await open("level=district&state=DE5&district=DE502&detail=technical");
+  await expect(page.locator("#quality-note")).toContainText("0.802");
+  await expect(page.locator("#risk-level")).toHaveText("Unavailable");
+  await expect(page.locator("#action-list li")).toHaveCount(0);
+  await expect(page.locator("#official-warning-context")).not.toBeEmpty();
+  await expect(page.locator("#risk-trend .trend-dot")).toHaveCount(7);
+  const blocked = await download();
+  expect(blocked.model.guidanceStatus).toBe("unavailable");
+  expect(blocked.risk.score).toBeNull();
+  expect(blocked.risk.metrics.effectiveCoveragePct).toBeLessThan(5);
+  expect(blocked.risk.metrics.quarantine[0]).toMatchObject({ basinId: basin.id, value: 0.802, date: basin.days[7].date });
+  await page.locator('[data-language="de"]').click();
+  await expect(page.locator("#quality-note")).toContainText("Bodenfeuchte");
+  await page.locator("#date-window button").nth(6).click();
+  await expect(page.locator("#quality-note")).toBeHidden();
+  await expect(page.locator("#action-list li").first()).toBeVisible();
+  await open("level=basin&basin=2080023950&state=DE5&district=DE502&audience=farmers");
+  await expect(page.locator("#risk-level")).toHaveText("Unavailable");
+  await page.locator('[data-audience="gardeners"]').click();
+  expect((await download()).risk.metrics.basinCount).toBe(0);
+  await open("level=district&state=DE9&district=DE932");
+  await expect(page.locator("#risk-level")).toHaveText("Unavailable");
+  await open("level=state&state=DE5");
+  await expect(page.locator("#quality-note")).toContainText("remaining area");
+  await expect(page.locator("#confidence-label")).toContainText("Partial coverage");
+  await page.locator('[data-language="de"]').click();
+  await openDisclosure(page, "#evidence-details");
+  await page.locator('[data-detail="technical"]').click();
+  await expect(page.locator("#confidence-label")).toContainText("Teilweise Abdeckung");
+  const partial = await download();
+  expect(partial.risk.metrics.effectiveCoveragePct).toBeGreaterThan(50);
+  expect(partial.risk.metrics.effectiveCoveragePct).toBeLessThan(100);
+  expect(partial.risk.score).toEqual(expect.any(Number));
+  expect(partial.model.guidanceStatus).toBe("current");
+  await open("level=district&state=DE2&district=DE212");
+  await expect(page.locator("#quality-note")).toBeHidden();
+  await expect(page.locator("#action-list li").first()).toBeVisible();
+});
 
 test("initial national overview downloads no state bundle or full legacy snapshot", async ({ page }) => {
   const requests = [];
@@ -192,6 +255,34 @@ test("an unavailable linked region falls back to a supported overview with an ex
   await expect(page.locator("#location-search")).toBeEnabled();
 });
 
+test("the first source expiry or Berlin midnight pauses a future view before export, even offline", async ({ page }) => {
+  const { metadata } = JSON.parse(await readFile(new URL(manifest.overview.url, manifestPath), "utf8"));
+  const midnight = nextBerlinMidnight(Date.parse(manifest.generatedAt));
+  const sourceLimit = Math.min(...Object.values(metadata.sourceFreshness.sources)
+    .map(source => Date.parse(source.validAt) + source.maximumAgeHours * 3_600_000));
+  const firstInvalid = Math.min(midnight, sourceLimit + 1);
+  await page.clock.setFixedTime(new Date(firstInvalid - 1));
+  await page.goto("/heatwave-demo.html?lang=en&state=DE2&date=" + manifest.forecastDates[3]);
+  await ready(page);
+  await expect(page.locator("#live-status-text")).toContainText("First source expiry");
+  await expect(page.locator("#action-list li").first()).toBeVisible();
+  await page.context().setOffline(true);
+  await page.clock.setFixedTime(new Date(firstInvalid));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#live-status-badge")).toHaveClass(/stale/);
+  await expect(page.locator("#action-list li")).toHaveCount(0);
+  const download = page.waitForEvent("download");
+  await page.locator("#export-view").click();
+  const snapshot = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  expect(snapshot.model.guidanceStatus).toBe("paused");
+  expect(snapshot.model.sourceFreshness.stale).toBe(firstInvalid > sourceLimit);
+  expect(snapshot.model.forecastAnchor).toBe(manifest.forecastDates[2]);
+  await page.context().setOffline(false);
+  await page.locator("#snapshot-update-check").click();
+  await expect(page.locator("#snapshot-update-status")).toContainText("No newer snapshot");
+  await expect(page.locator("#action-list li")).toHaveCount(0);
+});
+
 test("technical source expiry suppresses advice and remains usable in both languages", async ({ page }) => {
   // Advance only the test browser clock. Genuine source times and weather
   // values remain unchanged; even a source two hours ahead at generation is
@@ -213,6 +304,29 @@ test("technical source expiry suppresses advice and remains usable in both langu
   await expect(page.locator("#decision-note")).toContainText("RADOLAN");
   await expect(page.locator("#action-list li")).toHaveCount(0);
   await expect(page.locator("#signal-list")).not.toContainText("undefined");
+});
+
+test("stale observations, publication checks and an undated warning feed stay distinct in both languages", async ({ page }) => {
+  const source = JSON.parse(await readFile(new URL("../../assets/live/" + manifest.overview.url, import.meta.url), "utf8"));
+  source.metadata.warnings = { status: "unavailable", issuedAt: null, states: {} };
+  const body = JSON.stringify(source);
+  const overview = { ...manifest.overview, bytes: Buffer.byteLength(body), sha256: createHash("sha256").update(body).digest("hex") };
+  await page.route("**/assets/live/manifest.json", (route) => route.fulfill({ json: { ...manifest, overview } }));
+  await page.route("**/" + overview.url, (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.setViewportSize({ width: 360, height: 820 });
+  await page.clock.setFixedTime(new Date(Date.parse(manifest.generatedAt) + 12 * 3_600_000));
+  await page.goto("/heatwave-demo.html?lang=en&state=DE2&detail=plain");
+  await ready(page);
+  await expect(page.locator("#live-status-text")).toContainText(/RADOLAN.*DWD temperature.*Generated.*Advice is paused/);
+  await expect(page.locator("#warning-feed-note")).toContainText("unknown");
+  await page.locator("#snapshot-update-check").click();
+  await expect(page.locator("#snapshot-update-status")).toContainText("No newer snapshot");
+  await expect(page.locator("#action-list li")).toHaveCount(0);
+  await page.locator('[data-language="de"]').click();
+  await expect(page.locator("#snapshot-update-status")).toContainText("Kein neuerer Datenstand");
+  await expect(page.locator("#live-status-text")).toContainText(/RADOLAN.*Stand vom.*pausieren/);
+  await expect(page.locator("#warning-feed-note")).toContainText("unbekannt");
+  await expect(page.locator("#source-details")).not.toContainText("1970");
 });
 
 test("manifest failure retains language and official links, then recovers through retry", async ({ page }) => {

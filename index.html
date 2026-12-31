@@ -3,155 +3,347 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Yuting He | Environmental Data, Geospatial Risk &amp; Applied AI</title>
-  <meta name="description" content="Yuting He builds practical tools for environmental data and geospatial risk. Explore HeatLens Germany, GridScout and research across hydrology, statistics and applied AI.">
-  <meta name="theme-color" content="#081a23">
+  <title>Yuting He | Environmental engineering &amp; statistics</title>
+  <meta name="description" content="Yuting He builds maps and decision tools for climate risk. Explore hydrology, drought prediction and a simulated power line inspection in Bavaria.">
+  <meta name="theme-color" content="#092432">
   <link rel="canonical" href="https://yuting-he.github.io/yuting-he-portfolio/">
-  <meta property="og:title" content="Yuting He | Environmental Data &amp; Geospatial Risk">
-  <meta property="og:description" content="Explore working projects connecting environmental engineering, statistics, geospatial risk and applied AI.">
+  <meta property="og:title" content="Yuting He | Environmental engineering &amp; statistics">
+  <meta property="og:description" content="Maps and decision tools for environmental risks, from drought in river basins to storm damage on power lines.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://yuting-he.github.io/yuting-he-portfolio/">
   <meta property="og:image" content="https://yuting-he.github.io/yuting-he-portfolio/assets/portfolio/hero-desktop.webp">
-  <meta property="og:image:alt" content="An illustrated geospatial landscape with climate and water data layers.">
+  <meta property="og:image:alt" content="An illustrated landscape with climate and water data layers.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
+  <script defer src="./portfolio.js"></script>
 </head>
 <body class="portfolio">
   <a class="skip-link" href="#top">Skip to main content</a>
+  <a class="skip-link" href="#projects">Skip to selected work</a>
   <header class="site-header">
-    <a class="brand" href="#top" aria-label="Yuting He homepage">Yuting He<span>Environmental data &amp; spatial risk</span></a>
-    <nav aria-label="Primary navigation">
-      <a href="#projects">Projects</a><a href="#experience">Experience</a><a href="#education">Education</a><a href="#contact">Contact</a>
-    </nav>
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="Yuting He, back to top">
+        <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <path d="M4 20C7 9 10 5 19 5C28 4 38 8 40 19C43 29 36 41 25 40C17 39 15 34 9 33Q0 31 4 20Z"/>
+          <path d="M9 21C11 15 14 10 20 10C29 10 35 14 35 22C35 30 30 36 24 34C20 33 19 29 13 29Q6 29 9 21Z"/>
+          <path d="M14 22C16 16 22 13 27 17C31 20 30 27 26 28C22 30 21 24 17 25Q13 26 14 22Z"/>
+        </svg>
+        <span>Yuting He</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#projects">Work</a>
+        <a href="#experience">Background</a>
+        <a href="./assets/Yuting_He_CV.pdf" aria-label="View CV (PDF)">CV <span aria-hidden="true">↗</span></a>
+        <a href="#contact">Contact</a>
+      </nav>
+    </div>
   </header>
   <main id="top" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
-      <picture class="hero-image" aria-hidden="true">
+      <picture aria-hidden="true">
         <source media="(max-width: 640px)" srcset="./assets/portfolio/hero-mobile.webp">
         <img src="./assets/portfolio/hero-desktop.webp" width="1600" height="900" alt="" fetchpriority="high" decoding="async">
       </picture>
-      <div class="section-inner hero-content">
-        <p class="eyebrow">Environmental engineering · Statistics · Geospatial risk</p>
+      <div class="wrap">
+        <p class="eyebrow">Environmental engineering &amp; statistics</p>
         <h1 id="hero-title">Yuting He</h1>
-        <p class="hero-statement">Environmental data.<br>Clearer decisions.</p>
-        <p class="hero-copy">I connect hydrology, statistics and GIS to build practical tools for understanding environmental risk, with applied machine learning and clear uncertainty boundaries.</p>
-        <div class="hero-actions">
-          <a class="button primary" href="./heatwave-demo.html">Explore HeatLens <span aria-hidden="true">↗</span></a>
-          <a class="button secondary" href="#projects">View selected work <span aria-hidden="true">↓</span></a>
+        <p class="intro">I build maps and decision tools for environmental risks, from drought in river basins to storm damage on power lines.</p>
+        <div class="credentials">
+          <a href="#education">M.Sc. candidate at TUM · Expected Feb 2027</a>
+          <a href="#experience">Former hydrological risk intern at Munich Re</a>
         </div>
-        <p class="hero-links"><a href="./assets/Yuting_He_CV.pdf" download>Download CV <span>(PDF)</span></a><span aria-hidden="true">/</span><a href="mailto:yutingh19@gmail.com">Get in touch</a></p>
-        <p class="hero-context">M.Sc. candidate at TUM · Expected February 2027<br>Experience in hydrological risk at Munich Re</p>
       </div>
     </section>
-    <section id="projects" class="section projects-section" aria-labelledby="projects-title">
-      <div class="section-inner">
-        <div class="section-heading">
-          <p class="section-kicker">Selected work</p>
-          <h2 id="projects-title">Tools for environmental decisions.</h2>
-          <p class="section-intro">Explore working applications, their evidence and the limits behind each decision.</p>
+
+    <section id="projects" class="wrap" aria-labelledby="projects-title" tabindex="-1">
+      <div class="interests">
+        <h2 id="projects-title">Selected work</h2>
+        <div role="group" id="focus-choices" aria-labelledby="projects-title" inert>
+          <button type="button" data-focus="overview" aria-pressed="true" aria-controls="project-list">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview
+          </button>
+          <button type="button" data-focus="risk" aria-pressed="false" aria-controls="project-list">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 5 7-2 6 2 7-2v16l-7 2-6-2-7 2zM9 3v16m6-14v16"/></svg>Climate risk &amp; GIS
+          </button>
+          <button type="button" data-focus="ml" aria-pressed="false" aria-controls="project-list">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M6 16l5-8 4 5 6-9"/><circle cx="11" cy="8" r="1.6"/><circle cx="15" cy="13" r="1.6"/></svg>Statistics &amp; ML
+          </button>
+          <button type="button" data-focus="tools" aria-pressed="false" aria-controls="project-list">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM2 9h20M9 9v11"/></svg>Tools &amp; design
+          </button>
         </div>
-        <article id="heatlens" class="featured-project" aria-labelledby="heatlens-title">
-          <header class="project-heading">
-            <p class="project-index"><span>01 / Featured project</span><span>Jul.–Oct. 2026</span></p>
+        <span class="sr-only" id="focus-status" role="status" aria-atomic="true"></span>
+      </div>
+      <div id="project-list">
+        <article class="project" id="heatlens" aria-labelledby="heatlens-title">
+          <div class="project-copy">
+            <p class="eyebrow">Interactive map · Regional screening</p>
             <h3 id="heatlens-title">HeatLens Germany</h3>
-            <p class="project-subtitle">From environmental signals to role-specific checks.</p>
-            <ul class="project-tags" aria-label="HeatLens technologies and focus"><li>Geospatial analytics</li><li>Environmental data pipelines</li><li>JavaScript</li><li>English / German</li></ul>
-          </header>
-          <div class="featured-body">
-            <figure class="project-figure">
-              <a href="./heatwave-demo.html" aria-label="Explore the HeatLens workbench">
-                <img src="./assets/portfolio/heatlens-workbench.webp" srcset="./assets/portfolio/heatlens-workbench-small.webp 720w, ./assets/portfolio/heatlens-workbench.webp 1280w" sizes="(max-width: 760px) calc(100vw - 40px), 60vw" width="1280" height="800" loading="lazy" decoding="async" alt="HeatLens workbench with region search, date and role controls, a Bavaria map, and a priority-action panel.">
-              </a>
-              <figcaption>Saved interface view · open the app for current data. Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</figcaption>
-            </figure>
-            <div class="project-story">
-              <dl class="case-details">
-                <div><dt>The problem</dt><dd>Forecasts, soil-water conditions and official warnings are published separately. Their relevance depends on the place, date and person making a decision.</dd></div>
-                <div><dt>What I built</dt><dd>Data ingestion, exact-area spatial aggregation and transparent decision rules, connected to a searchable workbench with four decision lenses and a results-first mobile view.</dd></div>
-                <div><dt>How to inspect it</dt><dd>Explore a region, compare dates, inspect source timestamps and export a snapshot. Versioned regional data loads on demand; automated checks cover consistency, freshness and failure recovery.</dd></div>
-              </dl>
-              <div class="project-actions">
-                <a class="button primary" href="./heatwave-demo.html">Open HeatLens <span aria-hidden="true">↗</span></a>
-                <a class="text-link" href="./heatwave-demo.html#method">Method <span aria-hidden="true">→</span></a>
-                <a class="text-link" href="https://github.com/Yuting-He/yuting-he-portfolio">View source <span aria-hidden="true">↗</span></a>
+            <p class="question">What should a resident and a farmer each check when they see the same forecast?</p>
+            <p class="brief">A bilingual map for 400 districts and four user groups.</p>
+            <div class="actions">
+              <a class="primary" href="./heatwave-demo.html"><span>Open HeatLens</span> <span aria-hidden="true">↗</span></a>
+              <a class="secondary" href="#heatlens-note"><span>How it works</span> <span aria-hidden="true">↓</span></a>
+            </div>
+            <p class="evidence">I built a bilingual map of heat, rainfall and soil moisture. Choose a district and switch roles to compare the checks for each person.</p>
+            <p class="limit">Check source times and official warnings before acting.</p>
+          </div>
+          <figure id="heatlens-screen">
+            <a class="preview" href="./heatwave-demo.html" aria-label="Explore the HeatLens workbench">
+              <img src="./assets/portfolio/heatlens-workbench.webp" srcset="./assets/portfolio/heatlens-workbench-small.webp 720w, ./assets/portfolio/heatlens-workbench.webp 1280w" sizes="(max-width: 759px) 94vw, 48vw" width="1280" height="800" loading="lazy" decoding="async" alt="HeatLens showing the state of Bavaria, date and role controls, a regional map and checks for residents.">
+            </a>
+            <figcaption><span>Saved view · Bavaria, 27 Oct 2026</span> · Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></figcaption>
+          </figure>
+          <details class="case">
+            <summary>How river basins translate to district scores</summary>
+            <div class="note" id="heatlens-note" tabindex="-1">
+              <div>
+                <p class="eyebrow">HeatLens Germany · Method</p>
+                <h4>One place, two questions</h4>
+                <p>Open Munich and keep the date fixed. A resident may want to check the heat overnight. A farmer may need to check water in the root zone. Switch between Residents and Farmers to see which observations each view brings forward.</p>
+                <figure id="munich-map">
+                  <a class="preview" href="./heatwave-demo.html?lang=en&amp;level=district&amp;state=DE2&amp;district=DE212&amp;detail=technical" aria-label="Explore Munich district in HeatLens">
+                    <img src="./assets/portfolio/munich-overlap.svg" width="540" height="328" loading="lazy" decoding="async" alt="Eight river basins intersect Munich. The largest overlap, basin 2080475400, accounts for 35.4% of the district area.">
+                  </a>
+                  <figcaption>Munich · Area by basin, rounded · HydroBASINS (Lehner &amp; Grill, 2013) and European Commission, Eurostat (GISCO), NUTS 2024</figcaption>
+                </figure>
+              </div>
+              <div>
+                <p>I calculated the area each river basin shares with each district. Of 614 basins, 604 intersect the 400 districts in the table. The other ten have no matched area. When a basin’s data fails a local check, its area drops out of that day’s usable coverage. Below 50% coverage, HeatLens withholds the score.</p>
+                <p>The map gives a regional screening index. It cannot estimate damage to a particular property. Check the timestamps and read the official state warnings separately. If a source has expired, use the saved view to explore the method.</p>
+                <div class="links">
+                  <a id="munich-demo" href="./heatwave-demo.html?lang=en&amp;level=district&amp;state=DE2&amp;district=DE212&amp;detail=technical">Explore Munich ↗</a>
+                  <a id="spatial-method" href="https://github.com/Yuting-He/yuting-he-portfolio/blob/main/docs/heatwave-demo-data-plan.md">Spatial method ↗</a>
+                  <a href="https://github.com/Yuting-He/yuting-he-portfolio">Source ↗</a>
+                </div>
               </div>
             </div>
-          </div>
-          <dl class="project-scale" aria-label="HeatLens spatial coverage">
-            <div><dt>614</dt><dd>Basin prediction units</dd></div><div><dt>400</dt><dd>District response regions</dd></div><div><dt>16</dt><dd>State summaries</dd></div><div><dt>9 days</dt><dd>Two past + seven forecast dates</dd></div>
-          </dl>
-          <p class="project-boundary"><strong>Decision boundary.</strong> Scores are uncalibrated screening indices. Basin indicators are not local measurements; official warnings and local verification remain essential.</p>
+          </details>
         </article>
-        <article id="gridscout" class="secondary-project" aria-labelledby="gridscout-title">
-          <div class="secondary-project-copy">
-            <p class="project-index"><span>02 / Inspection prototype</span><span>Oct. 2026</span></p>
+
+        <article class="project" id="gridscout" aria-labelledby="gridscout-title">
+          <div class="project-copy">
+            <p class="eyebrow">Grid inspection · Simulated replay</p>
             <h3 id="gridscout-title">GridScout</h3>
-            <p class="project-subtitle">Follow the evidence after extreme weather.</p>
-            <p>An explainable prototype for adaptive drone inspection of power lines. On the WATT challenge’s 64-segment Bavaria map, a guided replay connects synthetic reports, inspection evidence and Bayesian updates.</p>
-            <p>I developed the inspection decision logic and evidence presentation, showing what is observed, what remains unknown and why a follow-up is selected.</p>
-            <ul class="project-tags" aria-label="GridScout technologies"><li>Python</li><li>Bayesian inference</li><li>NetworkX</li><li>JavaScript</li></ul>
-            <div class="project-actions"><a class="button primary" href="./watt-hackathon/index.html">Open GridScout <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/Yuting-He/yuting-he-portfolio/tree/main/watt-hackathon">View source <span aria-hidden="true">↗</span></a></div>
-            <p class="project-boundary"><strong>Demonstration.</strong> Real challenge map, synthetic telemetry and inspection evidence. Probabilities are uncalibrated assumptions; the public site is a replay and evidence viewer.</p>
+            <p class="question">After a storm, which power line should a drone inspect next?</p>
+            <p class="brief">Five drones inspect a network of 64 line segments in Bavaria.</p>
+            <div class="actions">
+              <a class="primary" href="./watt-hackathon/index.html">Watch the replay <span aria-hidden="true">↗</span></a>
+              <a class="secondary" href="#gridscout-note">How evidence changes <span aria-hidden="true">↓</span></a>
+            </div>
+            <p class="evidence">I developed the inspection logic and evidence displays. Follow five simulated drones to see how a new observation changes a Bayesian estimate.</p>
+            <p class="limit">The simulation uses synthetic observations and uncalibrated probabilities.</p>
           </div>
-          <figure class="project-figure">
-            <a href="./watt-hackathon/index.html" aria-label="Explore the GridScout mission replay">
-              <img src="./assets/portfolio/gridscout-replay.webp" srcset="./assets/portfolio/gridscout-replay-small.webp 720w, ./assets/portfolio/gridscout-replay.webp 1280w" sizes="(max-width: 760px) calc(100vw - 40px), 48vw" width="1280" height="900" loading="lazy" decoding="async" alt="GridScout synthetic mission replay showing a received power-line report, nearby drones and the evidence needed before confirming a fault.">
+          <figure>
+            <a class="preview" href="./watt-hackathon/index.html" aria-label="Explore the GridScout mission replay">
+              <img src="./assets/portfolio/gridscout-replay.webp" srcset="./assets/portfolio/gridscout-replay-small.webp 720w, ./assets/portfolio/gridscout-replay.webp 1280w" sizes="(max-width: 759px) 94vw, 48vw" width="1280" height="900" loading="lazy" decoding="async" alt="GridScout simulation showing a report on a power line and the positions of five drones on a network map.">
             </a>
-            <figcaption>Guided synthetic replay and evidence dashboard.</figcaption>
+            <figcaption>WATT challenge map · 64 line segments in Bavaria · Simulated mission</figcaption>
           </figure>
+          <details class="case">
+            <summary>What a drone image can tell us</summary>
+            <div class="note" id="gridscout-note" tabindex="-1">
+              <div>
+                <p class="eyebrow">GridScout · WATT team project</p>
+                <h4>Two lines, two kinds of evidence</h4>
+                <p>In the replay, a report of repeated movement on LINE_058 prompts a closer look. Drone 4 can take a picture while it charges nearby. Its sensors are on another line. I kept the missing readings visible, so the operator still sees “Unknown” after the image arrives.</p>
+              </div>
+              <div>
+                <p>Follow Drone 5 to LINE_015. Once it lands, the model can use readings from the line itself. Pause at the last chapter and open “View evidence for this step”. Compare the estimate based on sensors alone with the estimate after a clear image arrives. The estimate falls, and the recommendation remains “Continue monitoring”.</p>
+                <p>Our team used the WATT challenge network. The reports, sensor values and inspections are simulated. The probabilities would need calibration against field observations.</p>
+                <div class="links"><a href="./watt-hackathon/index.html">Replay the mission ↗</a><a href="https://github.com/Yuting-He/yuting-he-portfolio/tree/main/watt-hackathon">Source ↗</a></div>
+              </div>
+            </div>
+          </details>
         </article>
-        <details class="research-notes">
-          <summary>Research &amp; workflow studies <span>Three additional projects</span></summary>
-          <div class="research-grid">
-            <article><p class="date">Mar.–Jul. 2025 · Study project</p><h3>Spatiotemporal drought prediction</h3><p>Developed a drought-classification pipeline with climate, soil, land-use and terrain features, exploring temporal models and catchment-graph message passing.</p><p class="tool-line">Python · PyTorch · scikit-learn · GIS</p></article>
-            <article><p class="date">Jun. 2026 · GIS workflow study</p><h3>Forest restoration in Ethiopia</h3><p>Used open geospatial data to visualize forest degradation and prototype how an NGO could compare restoration sequences and priority areas.</p><p class="tool-line">Open geospatial data · Mapping · Prioritization</p></article>
-            <article><p class="date">Jun. 2026 · Product workflow concept</p><h3>Impact Atlas</h3><p>Designed an AI-assisted workflow for ranking news, reports and funding calls by NGO mission, region and topic, with structured source summaries and dashboard content.</p><p class="tool-line">LLM prompting · Data curation · JSON</p></article>
+
+        <article class="project" id="drought" aria-labelledby="drought-title">
+          <div class="project-copy">
+            <p class="eyebrow">Statistical modelling · Research project</p>
+            <h3 id="drought-title">Drought prediction</h3>
+            <p class="question">Can a model recognise drought in a catchment it has never seen?</p>
+            <p class="brief">I tested three model families across time and space.</p>
+            <div class="actions">
+              <a class="primary" href="#research">Read the study note <span aria-hidden="true">↓</span></a>
+              <a class="secondary" href="./assets/Yuting_He_CV.pdf#page=2">CV, page 2 <span aria-hidden="true">↗</span></a>
+            </div>
+            <p class="evidence">I compared LSTM, Transformer and graph neural network models using separate tests across time and space. I also explored one-month-ahead prediction in the Neckar catchment.</p>
+            <p class="limit">In each example, the striped cells mark data kept out of training.</p>
           </div>
-        </details>
+          <figure>
+            <svg class="validation" viewBox="0 0 540 328" role="img" aria-labelledby="validation-title validation-desc">
+              <title id="validation-title">Two ways to test a drought model</title>
+              <desc id="validation-desc">Each row represents one catchment. Time increases from left to right. The first example holds out the final time periods in every catchment. The second holds out one catchment for all periods. Stripes indicate held-out data.</desc>
+              <defs>
+                <pattern id="training" width="31" height="29" patternUnits="userSpaceOnUse">
+                  <rect x="1" y="1" width="27" height="25" rx="3" fill="#28736d"/>
+                </pattern>
+                <pattern id="stripes" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+                  <rect width="7" height="7" fill="#ffe4ad"/>
+                  <path d="M1 0v7" stroke="#965315" stroke-width="2.5"/>
+                </pattern>
+                <pattern id="testing" width="31" height="29" patternUnits="userSpaceOnUse">
+                  <rect x="1" y="1" width="27" height="25" rx="3" fill="url(#stripes)"/>
+                </pattern>
+              </defs>
+              <g fill="#102f39" text-anchor="middle" font-size="18">
+                <text x="156" y="45" font-weight="600">Later periods</text>
+                <text x="396" y="45" font-weight="600">New catchment</text>
+                <text transform="translate(36 149) rotate(-90)" font-size="17">Catchments</text>
+                <g transform="translate(65 73)">
+                  <rect width="124" height="145" fill="url(#training)"/>
+                  <rect x="124" width="62" height="145" fill="url(#testing)"/>
+                </g>
+                <g transform="translate(305 73)">
+                  <rect width="186" height="116" fill="url(#training)"/>
+                  <rect y="116" width="186" height="29" fill="url(#testing)"/>
+                </g>
+                <path d="M66 242h58m64 0h60l-6-5m6 5-6 5m64-5h58m64 0h60l-6-5m6 5-6 5" stroke="#617c7a" fill="none" stroke-width="1.5"/>
+                <text x="156" y="248" font-size="17">Time</text>
+                <text x="396" y="248" font-size="17">Time</text>
+                <rect x="133" y="283" width="22" height="19" rx="3" fill="#28736d"/>
+                <rect x="278" y="283" width="22" height="19" rx="3" fill="url(#stripes)"/>
+                <text x="168" y="298" text-anchor="start" font-size="17">Training</text>
+                <text x="313" y="298" text-anchor="start" font-size="17">Evaluation</text>
+              </g>
+            </svg>
+            <figcaption>Conceptual validation design · Illustrative splits for the drought study</figcaption>
+          </figure>
+          <details class="case">
+            <summary>Testing across time and across catchments</summary>
+            <div class="note" id="research" tabindex="-1">
+              <div>
+                <p class="eyebrow">Study note · Mar–Jul 2025</p>
+                <h4>Can the model generalise?</h4>
+                <p>I used climate, soil, land use and terrain features to classify drought. I compared recurrent, attention-based and graph models. A model could learn the seasonal pattern of a familiar catchment yet struggle when the landscape changes.</p>
+              </div>
+              <div>
+                <p>Read the diagram by row. In the first example, the model learns from earlier periods and predicts later ones in the same catchments. In the second, one catchment stays out of training entirely. The striped cells show what each test asks the model to predict.</p>
+                <p>In a separate extension I used CAMELS-DE data to build a graph of the Neckar catchment and explore a one-month lead time. To compare performance, I would first check which observations were available at prediction time and whether information from the evaluation catchments could enter training through graph connections.</p>
+                <div class="links"><a href="./assets/Yuting_He_CV.pdf#page=2">Project on CV, page 2 ↗</a><a href="#projects">Explore other work ↑</a></div>
+              </div>
+            </div>
+          </details>
+        </article>
       </div>
+      <details class="more">
+        <summary>More work <span>Forest restoration &amp; Impact Atlas</span></summary>
+        <div class="pair">
+          <div>
+            <p class="eyebrow">GIS study · Jun 2026</p>
+            <h3>Forest restoration in Ethiopia</h3>
+            <p>I used open geospatial data to map forest degradation and built a prototype to help an NGO compare priority areas and the order in which to restore them.</p>
+          </div>
+          <div>
+            <p class="eyebrow">Workflow concept · Jun 2026</p>
+            <h3>Impact Atlas</h3>
+            <p>I designed an AI-assisted workflow to rank news, reports and funding calls by an NGO’s mission, region and topic, with structured summaries linked to each source.</p>
+          </div>
+        </div>
+      </details>
     </section>
-    <section id="experience" class="section band" aria-labelledby="experience-title">
-      <div class="section-inner">
-        <div class="section-heading"><p class="section-kicker">Experience</p><h2 id="experience-title">Risk analysis, research<br class="desktop-break"> and engineering practice.</h2></div>
+
+    <section class="background" id="experience" aria-labelledby="experience-title">
+      <div class="wrap">
+        <div class="about">
+          <div>
+            <p class="eyebrow">Background</p>
+            <h2 id="experience-title">From landscapes to forecasts</h2>
+          </div>
+          <div>
+            <p>I started in landscape planning in China. Environmental engineering at TUM and statistics at LMU gave me two ways to look at the same place. Now I build tools that show what environmental data can tell us and where the evidence runs out.</p>
+            <nav class="links" aria-label="Background sections">
+              <a href="#education">Education ↓</a><a href="#skills">Skills ↓</a><a href="./assets/Yuting_He_CV.pdf" download>Download CV (PDF) ↓</a>
+            </nav>
+          </div>
+        </div>
         <div class="timeline">
-          <article class="experience-item"><p class="date">Nov. 2025–Aug. 2026</p><div><h3>Intern · Hydrological Risk</h3><p class="meta">Munich Re · Geo Risk, Corporate Underwriting</p><ul><li>Prepared and quality-checked geospatial flood hazard and exposure data for NatCat analytics.</li><li>Built reproducible ArcPy/Python workflows and a MATLAB interface for hydrological risk analysis.</li><li>Created Microsoft Copilot agents to support recurring workflows.</li></ul></div></article>
-          <article class="experience-item"><p class="date">Apr.–Jul. 2025</p><div><h3>Student Research Assistant · Machine Learning in Hydrology</h3><p class="meta">TUM · Chair of Hydrology and River Basin Management</p><p>Prepared Python and Colab teaching notebooks covering preprocessing, feature engineering, training and evaluation for applied forecasting tasks.</p></div></article>
-          <article class="experience-item"><p class="date">Oct. 2022–Feb. 2024</p><div><h3>Teaching Assistant · Hydromechanics</h3><p class="meta">TUM · Professorship of Hydromechanics</p><p>Led quantitative engineering exercise sessions and prepared structured feedback on analytical methods and recurring mistakes.</p></div></article>
-          <article class="experience-item"><p class="date">Apr.–Nov. 2017</p><div><h3>Landscape Planning Assistant</h3><p class="meta">Earthasia Design Group, China · Full-time</p><p>Worked on residential, agricultural and commercial landscape planning using AutoCAD, Photoshop, Illustrator and MS Office.</p></div></article>
+          <h3>Experience</h3>
+          <div>
+            <article>
+              <p class="date">Nov 2025 – Aug 2026</p>
+              <div>
+                <h4>Intern · Hydrological Risk</h4>
+                <p class="org">Munich Re · Geo Risk, Corporate Underwriting</p>
+                <p>I checked flood hazard and exposure data and automated geospatial processing with Python and ArcPy. I also built a MATLAB interface for hydrological risk analysis.</p>
+              </div>
+            </article>
+            <article>
+              <p class="date">Apr – Jul 2025</p>
+              <div>
+                <h4>Student Research Assistant · Machine Learning in Hydrology</h4>
+                <p class="org">TUM · Chair of Hydrology and River Basin Management</p>
+                <p>I developed teaching notebooks in Python and Google Colab on feature engineering, training and evaluation for hydrological forecasting.</p>
+              </div>
+            </article>
+            <article>
+              <p class="date">Oct 2022 – Feb 2024</p>
+              <div>
+                <h4>Teaching Assistant · Hydromechanics</h4>
+                <p class="org">TUM · Professorship of Hydromechanics</p>
+                <p>I led exercise sessions, worked through fluid mechanics problems with students and gave feedback on recurring mistakes.</p>
+              </div>
+            </article>
+            <details>
+              <summary>Earlier work in landscape planning</summary>
+              <article>
+                <p class="date">Apr – Nov 2017</p>
+                <div><h4>Landscape Planning Assistant</h4><p class="org">Earthasia Design Group · China</p><p>I worked on residential, agricultural and commercial landscapes using AutoCAD, Photoshop and Illustrator.</p></div>
+              </article>
+            </details>
+          </div>
         </div>
       </div>
     </section>
-    <section id="education" class="section" aria-labelledby="education-title">
-      <div class="section-inner">
-        <div class="section-heading"><p class="section-kicker">Education</p><h2 id="education-title">Engineering meets statistics.</h2><p class="section-intro">A foundation in environmental systems, quantitative methods and computer science.</p></div>
-        <div class="education-grid">
-          <article><p class="date">Oct. 2023–Expected Feb. 2027</p><h3>M.Sc. Environmental Engineering</h3><p class="meta">Technical University of Munich</p><p>Currently enrolled. Hydrology, environmental risk, uncertainty analysis and machine learning in forecasting.</p></article>
-          <article><p class="date">Oct. 2020–Feb. 2025</p><h3>B.Sc. Statistics</h3><p class="meta">Ludwig Maximilian University of Munich</p><p>Minor in Computer Science. Statistical modelling, data analysis, machine learning and programming.</p></article>
-          <article><p class="date">Oct. 2018–Jun. 2023</p><h3>B.Sc. Environmental Engineering</h3><p class="meta">Technical University of Munich</p><p>Water engineering, hydrology, hydraulics, wastewater systems and sustainable infrastructure.</p></article>
+
+    <section class="wrap timeline" id="education" aria-labelledby="education-title">
+      <h2 id="education-title">Education</h2>
+      <div>
+        <article>
+          <p class="date">Oct 2023 – Feb 2027<br>Expected graduation</p>
+          <div><h3>M.Sc. Environmental Engineering</h3><p class="org">Technical University of Munich</p><p>Hydrology, water resources, environmental risk and uncertainty in forecasting.</p></div>
+        </article>
+        <article>
+          <p class="date">Oct 2020 – Feb 2025</p>
+          <div><h3>B.Sc. Statistics</h3><p class="org">Ludwig Maximilian University of Munich</p><p>Minor in Computer Science. Statistical modelling, machine learning and algorithms.</p></div>
+        </article>
+        <article>
+          <p class="date">Oct 2018 – Jun 2023</p>
+          <div><h3>B.Sc. Environmental Engineering</h3><p class="org">Technical University of Munich</p><p>Hydrology, hydraulics, wastewater systems and sustainable infrastructure.</p></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap" id="skills" aria-labelledby="skills-title">
+      <h2 id="skills-title">Skills in practice</h2>
+      <div class="methods">
+        <div><h3>Spatial analysis</h3><p>ArcGIS Pro, QGIS and ArcPy for flood exposure checks and river basin overlays.</p><a href="#heatlens-note">See the spatial method ↑</a></div>
+        <div><h3>Model evaluation</h3><p>Python, PyTorch and scikit-learn for drought classification and validation.</p><a href="#research">Read the drought study ↑</a></div>
+        <div><h3>Decision tools</h3><p>JavaScript and Bayesian inference for interactive maps and inspection replays.</p><a href="#gridscout-note">Follow the evidence ↑</a></div>
+      </div>
+      <p class="languages"><strong>Languages</strong> Chinese (native) · English (C1) · German (C1)</p>
+    </section>
+
+    <section id="contact" aria-labelledby="contact-title">
+      <div class="wrap pair">
+        <div>
+          <p class="eyebrow">Contact</p>
+          <h2 id="contact-title">Get in touch</h2>
         </div>
-      </div>
-    </section>
-    <section id="skills" class="section skills-section" aria-labelledby="skills-title">
-      <div class="section-inner skills-layout">
-        <div><p class="section-kicker">Toolkit</p><h2 id="skills-title">Methods behind the work.</h2><p>From spatial data preparation to interpretable models and usable interfaces.</p></div>
-        <dl class="skills-list">
-          <div><dt>Geospatial &amp; environmental analysis</dt><dd>ArcGIS Pro · QGIS · ArcPy · Raster/vector processing · Flood &amp; drought analysis · Geospatial quality checks</dd></div>
-          <div><dt>Statistics &amp; machine learning</dt><dd>Python · R · pandas · NumPy · scikit-learn · PyTorch basics · SQL · Jupyter / Colab</dd></div>
-          <div><dt>Engineering &amp; communication</dt><dd>JavaScript · Git · AI-assisted coding · Technical documentation · LaTeX · Power BI · Tableau · Scientific visualization</dd></div>
-        </dl>
-      </div>
-    </section>
-    <section id="contact" class="section contact" aria-labelledby="contact-title">
-      <div class="section-inner contact-inner">
-        <div><p class="section-kicker">Contact</p><h2 id="contact-title">Let’s talk about<br>environmental data.</h2><p>Interested in geospatial risk, hydrology and practical applications of statistics and AI.</p></div>
-        <div class="contact-actions">
-          <a class="contact-email" href="mailto:yutingh19@gmail.com">yutingh19@gmail.com <span aria-hidden="true">↗</span></a>
-          <div class="contact-links"><a href="https://www.linkedin.com/in/yuting-he-945473214/">LinkedIn <span aria-hidden="true">↗</span></a><a href="https://github.com/Yuting-He">GitHub <span aria-hidden="true">↗</span></a><a href="./assets/Yuting_He_CV.pdf" download>CV (PDF) <span aria-hidden="true">↓</span></a></div>
+        <div>
+          <a class="email" href="mailto:yutingh19@gmail.com">yutingh19@gmail.com <span aria-hidden="true">↗</span></a>
+          <div class="links">
+            <a href="https://www.linkedin.com/in/yuting-he-945473214/">LinkedIn ↗</a>
+            <a href="https://github.com/Yuting-He">GitHub ↗</a>
+            <a href="./assets/Yuting_He_CV.pdf" download>CV (PDF) ↓</a>
+          </div>
         </div>
       </div>
     </section>
   </main>
-  <footer class="site-footer"><div class="section-inner"><p>Yuting He · Environmental engineering, statistics &amp; geospatial risk</p><a href="#top">Back to top <span aria-hidden="true">↑</span></a></div></footer>
+  <footer>
+    <div class="wrap"><span>Yuting He</span><a href="#top">Back to top ↑</a></div>
+  </footer>
 </body>
 </html>

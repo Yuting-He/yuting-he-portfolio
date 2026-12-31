@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createSpatialModel } from "../heatwave-spatial.js";
 import { DEFAULT_CONTEXT, effectiveContext, matchesDefaultContext } from "../heatwave-data.js";
-import { aggregatePredictions, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { aggregatePredictions, aggregateRegion, buildLiveBasinPrediction } from "../heatwave-model.js";
 import { createHeatlensPayloads } from "../scripts/build-heatlens-assets.mjs";
 
 const date = "2026-07-20";
@@ -47,6 +47,80 @@ function fixture(audience, { useOverview = true } = {}) {
   spatial.assignSpatialHierarchy();
   return { state, ...spatial };
 }
+
+test("one isolated basin-day cannot affect neighbouring scores, maxima or soil coverage", () => {
+  const input = structuredClone(dataset);
+  Object.assign(input.basins[0].days[0], { soilMoistureM3M3: 0.805, tmaxC: 52 });
+  const { overview, bundles } = createHeatlensPayloads({ dataset: input, states, districts, basins, crosswalk });
+  assert.equal(overview.quarantine.length, 1);
+  for (const bundle of bundles.values()) assert.equal(bundle.livePayload.basins[0].days[0].soilMoistureM3M3, 0.805);
+  for (const audience of ["residents", "farmers", "gardeners", "municipal"]) {
+    const { state, metricsForUnit } = fixture(audience, { useOverview: false });
+    state.liveByBasin.get("1").set(date, input.basins[0].days[0]);
+    for (const id of ["DE1", "DE2"]) assert.deepEqual(metricsForUnit("state", id), overview.metricsByState[id][audience][date]);
+    const empty = metricsForUnit("basin", "1");
+    assert.equal(empty.basinCount, 0);
+    assert.equal(empty.impactScore, null);
+    assert.equal(empty.effectiveCoveragePct, 0);
+    const blocked = metricsForUnit("district", "DE111");
+    assert.equal(blocked.available, false);
+    assert.equal(blocked.spatialCoverage, 20);
+    assert.equal(blocked.heatScore, null);
+    const partial = metricsForUnit("district", "DE222");
+    assert.equal(partial.available, true);
+    assert.equal(partial.spatialCoverage, 80);
+    assert.equal(partial.tmaxC, 32);
+    assert.equal(partial.dwdNfkCoveragePct, 80);
+    assert.equal(partial.dwdNfkPct, null);
+    assert.equal(partial.basinCount, 1);
+    assert.equal(partial.quarantine[0].value, 0.805);
+    assert.equal(metricsForUnit("basin", "2").quarantine, undefined);
+  }
+});
+
+test("partial state scores weight city and county profiles by usable overlaps only", () => {
+  const input = structuredClone(dataset);
+  input.basins[0].days[0].soilMoistureM3M3 = 0.8004;
+  const city = point({ NUTS_ID: "DE112", NAME_LATN: "Kreisfreie Stadt" });
+  const row = { NUTS_ID: "DE112", HYBAS_ID: 2, overlap_km2: 100, district_area_km2: 100 };
+  const { overview } = createHeatlensPayloads({ dataset: input, states, basins,
+    districts: collection([...districts.features, city]), crosswalk: [...crosswalk, row] });
+  assert.equal(overview.profiles.DE1.exposure, 60);
+  for (const audience of ["residents", "municipal"]) {
+    const { state, metricsForUnit, assignSpatialHierarchy } = fixture(audience, { useOverview: false });
+    state.districtFeatures.push(city);
+    state.crosswalk.push(row);
+    state.overview.profiles = overview.profiles;
+    state.liveByBasin.get("1").set(date, input.basins[0].days[0]);
+    assignSpatialHierarchy();
+    const metrics = metricsForUnit("state", "DE1");
+    assert.deepEqual(metrics, overview.metricsByState.DE1[audience][date]);
+    assert.equal(metrics.effectiveCoveragePct, 60);
+    assert.equal(metrics.exposure, 67);
+    assert.equal(metrics.cropSensitivity, 32);
+  }
+});
+
+test("area and completeness gates use full precision and include entirely excluded districts", () => {
+  const predictions = new Map([["1", buildLiveBasinPrediction({ id: 1 }, { ...day, soilMoistureM3M3: 0.801 })],
+    ["2", buildLiveBasinPrediction({ id: 2 }, day)]]);
+  const assess = area => aggregateRegion(predictions, [{ ...crosswalk[0], overlap_km2: 100 - area },
+    { ...crosswalk[1], overlap_km2: area }]);
+  assert.equal(assess(49.9999).available, false);
+  assert.equal(assess(50).available, true);
+  assert.equal(assess(84.9999).dwdNfkPct, null);
+  assert.equal(assess(85).dwdNfkPct, 70);
+  const whole = aggregateRegion(predictions, [crosswalk[0], crosswalk[2], crosswalk[3]]);
+  assert.equal(whole.targetAreaKm2, 200);
+  assert.equal(whole.effectiveCoveragePct, 40);
+  assert.equal(whole.quarantine.length, 1);
+  predictions.get("2").completeness = 84.9999;
+  assert.equal(assess(95).available, false);
+  assert.throws(() => aggregateRegion(predictions, [{ ...crosswalk[0], overlap_km2: -1 }]), /overlap area/);
+  assert.throws(() => aggregateRegion(predictions, [{ ...crosswalk[1], overlap_km2: 103 }]), /exceed target/);
+  assert.throws(() => aggregateRegion(new Map(), crosswalk), /Missing basin/);
+  assert.throws(() => buildLiveBasinPrediction({ id: 1 }, { ...day, soilMoistureM3M3: 1.01 }), /soil moisture/);
+});
 
 const custom = {
   crop: "maize", stage: "flowering", soil: "clay", farmGoal: "fieldAccess",

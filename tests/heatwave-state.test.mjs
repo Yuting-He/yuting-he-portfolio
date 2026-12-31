@@ -119,6 +119,13 @@ test("runtime source freshness expires faster sources before the snapshot age ga
   assert.equal(current.stale, false);
   assert.equal(stale.stale, true);
   assert.deepEqual(stale.staleSources, ["radolan", "dwdTemperature"]);
+  const boundary = Date.parse("2026-07-30T04:00:00Z");
+  assert.equal(runtimeSourceFreshness(sourceFreshness, boundary).stale, false);
+  assert.equal(runtimeSourceFreshness(sourceFreshness, boundary + 1).stale, true);
+  sourceFreshness.sources.radolan.maximumAgeHours = 9999;
+  const invalid = runtimeSourceFreshness(sourceFreshness, boundary);
+  assert.deepEqual(invalid.staleSources, ["radolan"]);
+  assert.equal(invalid.sources.radolan.maximumAgeHours, 8);
 });
 
 test("official warnings apply only to dates inside their Berlin-time validity window", () => {

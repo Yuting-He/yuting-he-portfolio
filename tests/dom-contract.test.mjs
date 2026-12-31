@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { access } from "node:fs/promises";
 import { collectSiteFiles } from "../scripts/assemble-site.mjs";
+import { munichOverlay } from "../scripts/build-portfolio-map.mjs";
+
+test("the Munich example matches the current spatial crosswalk and geometries", async () => {
+  const saved = await readFile(new URL("../assets/portfolio/munich-overlap.svg", import.meta.url), "utf8");
+  assert.equal(saved.replaceAll("\r\n", "\n"), await munichOverlay());
+});
 
 test("every element id referenced by the application exists in the page", async () => {
   const [script, html] = await Promise.all([
@@ -58,8 +64,19 @@ test("interactive page uses bundled map libraries, OSM tiles, and exposes live-d
 });
 
 test("scheduled/manual builds refresh data while normal pushes reuse saved data behind validation", async () => {
-  const workflow = await readFile(new URL("../.github/workflows/pages.yml", import.meta.url), "utf8");
-  assert.match(workflow, /schedule:/);
+  const caller = await readFile(new URL("../.github/workflows/pages.yml", import.meta.url), "utf8");
+  const workflow = await readFile(new URL("../.github/workflows/pages-attempt.yml", import.meta.url), "utf8");
+  assert.match(caller, /schedule:/);
+  assert.match(caller, /cancel-in-progress: false/);
+  assert.equal(caller.match(/uses: .\/\.github\/workflows\/pages-attempt.yml/g).length, 2);
+  assert.match(caller, /needs.primary.outputs.rollover != ''/);
+  assert.match(caller, /attempt: recovery/);
+  assert.doesNotMatch(caller + workflow, /actions: write/);
+  assert.match(workflow, /node scripts\/last-release.mjs[\s\S]*npm run refresh-data/);
+  assert.match(workflow, /node scripts\/reuse-published-data.mjs\s+[\s\S]*node scripts\/validate-candidate.mjs[\s\S]*node scripts\/build-heatlens-assets.mjs/);
+  assert.equal(workflow.match(/reuse-published-data.mjs --guard/g).length, 2);
+  assert.match(workflow, /deploy:[\s\S]*--guard[\s\S]*deploy-pages@[\s\S]*verify-live-site.mjs --archive[\s\S]*heatlens-release-archive/);
+  assert.match(workflow, /steps.verify.outcome == 'success' && steps.verify.outputs.rollover == ''/);
   assert.match(workflow, /npm run refresh-data/);
   assert.match(workflow, /run: npm test/);
   assert.match(workflow, /deploy:\s*\n\s*needs: build/);
@@ -72,7 +89,7 @@ test("scheduled/manual builds refresh data while normal pushes reuse saved data 
   assert.match(workflow, /node scripts\/check-live-freshness\.mjs --saved/);
   assert.match(workflow, /node scripts\/build-heatlens-assets\.mjs/);
   assert.match(workflow, /node scripts\/assemble-site\.mjs/);
-  assert.match(workflow, /pull_request:/);
+  assert.match(caller, /pull_request:/);
   assert.match(workflow, /if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
   assert.doesNotMatch(workflow, /continue-on-error/);
   assert.doesNotMatch(workflow, /path:\s*\.\s*$/m);
@@ -80,7 +97,8 @@ test("scheduled/manual builds refresh data while normal pushes reuse saved data 
 
 test("site dependency graph includes transitive HeatLens modules and GridScout static assets", async () => {
   const files = await collectSiteFiles();
-  for (const expected of ["heatwave-model.js", "heatwave-state.js", "heatwave-warnings.js", "heatwave-language.js",
+  for (const expected of ["portfolio.js", "assets/portfolio/munich-overlap.svg", "heatwave-model.js", "heatwave-state.js", "heatwave-warnings.js", "heatwave-language.js",
+    "heatwave-freshness.js", "heatwave-navigation.js",
     "heatwave-language-de.js", "heatwave-i18n.js", "heatwave-controls.js", "heatwave-data.js", "heatwave-spatial.js", "heatwave-results.js",
     "watt-hackathon/index.html", "watt-hackathon/schedule.html",
     "watt-hackathon/artifacts/showcase_data.json", "watt-hackathon/artifacts/schedule_replay.json",

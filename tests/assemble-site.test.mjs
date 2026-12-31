@@ -27,6 +27,7 @@ async function fixture(t) {
     "ui/export.js": 'export const value = 2;',
     "ui/nested.mjs": 'export const complete = true;',
     "assets/background.svg": "<svg/>",
+    "assets/unlinked-source.docx": "editable CV source",
     "vendor/map.css": "body {}",
     "assets/live/forecast.json": JSON.stringify({ generatedAt }),
     "assets/live/snapshots/fixture-v1/overview.json": overview,
@@ -68,6 +69,7 @@ test("assembly follows transitive imports and static assets and publishes matchi
   assert.equal(info.snapshotId, "fixture-v1");
   assert.equal(info.snapshotGeneratedAt, "2026-10-22T20:12:46.515Z");
   assert.equal(info.publicationMode, "saved");
+  assert.ok(!result.files.includes("assets/unlinked-source.docx"));
   assert.equal(info.savedDataFreshness, "stale");
 });
 
