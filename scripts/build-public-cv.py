@@ -1,10 +1,8 @@
 """Build Yuting He's general public CV from verified portfolio material.
 
-Sources: assets/Yuting_He_CV_MunichRe_AI_NatCat.docx (education,
-experience and skills), index.html (current public experience/projects), and
-README.md (HeatLens scope and limitations). Deliberately includes only the
-public email, LinkedIn and GitHub contact details. No home address or phone.
-The expected March 2027 M.Sc. graduation was confirmed directly by the user.
+Education, experience and skills are defined in this script. Keep the public
+details consistent with index.html and the HeatLens scope in README.md.
+Include only the public email, LinkedIn and GitHub contact details.
 
 Requires ReportLab. Run: python scripts/build-public-cv.py
 """
