@@ -19,30 +19,41 @@ import {
 } from "./heatwave-i18n.js";
 import {
   DEFAULT_VIEW,
-  parseViewState,
   resolveForecastSelection,
   runtimeSourceFreshness,
   serializeViewState
 } from "./heatwave-state.js";
 import { warningFeedFreshness } from "./heatwave-warnings.js";
+import { berlinDate, nextBerlinMidnight, sourcePolicyIssues } from "./heatwave-freshness.js";
 import { createHeatlensDataClient, matchesDefaultContext } from "./heatwave-data.js";
 import { installLocationSearch } from "./heatwave-controls.js";
 import { createSpatialModel } from "./heatwave-spatial.js";
 import { createResultsView } from "./heatwave-results.js";
+import { linkedView, planRegion, resolveRegion, viewIntent } from "./heatwave-navigation.js";
 
 const dataClient = createHeatlensDataClient();
 const preferredBrowserLanguage = navigator.languages?.[0] || navigator.language || "en";
 const browserLanguage = String(preferredBrowserLanguage).toLowerCase().startsWith("de") ? "de" : "en";
-const initialView = parseViewState(window.location.search, browserLanguage);
+const initialView = linkedView(window.location.search, browserLanguage);
+
+function emptySpatialData() {
+  return {
+    loadedStates: new Set(), districtFeatures: [], basinFeatures: [], crosswalk: [],
+    stateById: new Map(), districtById: new Map(), basinById: new Map(),
+    basinsByDistrict: new Map(), basinsByState: new Map(),
+    overlapsByDistrict: new Map(), overlapsByState: new Map(),
+    districtProfile: new Map(), stateProfile: new Map(), liveByBasin: new Map(),
+    predictionCache: new Map(), metricCache: new Map()
+  };
+}
 
 const state = {
   ...initialView,
   manifest: null,
   overview: null,
   locations: [],
-  loadedStates: new Set(),
+  ...emptySpatialData(),
   loading: false,
-  detailLoading: false,
   dateAdjustment: null,
   selectionNotice: false,
   requestedDate: new URLSearchParams(window.location.search).get("date"),
@@ -51,26 +62,11 @@ const state = {
   updateStatus: "idle",
   panel: "results",
   stateFeatures: [],
-  districtFeatures: [],
-  basinFeatures: [],
-  stateById: new Map(),
-  districtById: new Map(),
-  basinById: new Map(),
-  basinsByDistrict: new Map(),
-  basinsByState: new Map(),
-  overlapsByDistrict: new Map(),
-  overlapsByState: new Map(),
-  districtProfile: new Map(),
-  stateProfile: new Map(),
-  crosswalk: [],
   liveData: null,
-  liveByBasin: new Map(),
   availableDates: [],
   freshness: { label: "Unavailable", className: "unavailable", ageHours: null, stale: true },
   sourceFreshness: { sources: {}, staleSources: [], stale: true },
   warningContextStatus: "unavailable",
-  predictionCache: new Map(),
-  metricCache: new Map(),
   d3: null,
   leaflet: null,
   mapInstance: null,
@@ -101,6 +97,7 @@ const elements = {
   regionTitle: document.querySelector("#region-title"),
   riskLevel: document.querySelector("#risk-level"),
   regionSummary: document.querySelector("#region-summary"),
+  qualityNote: document.querySelector("#quality-note"),
   personalisationSummary: document.querySelector("#personalisation-summary"),
   signalHeading: document.querySelector("#signal-heading"),
   detailModeNote: document.querySelector("#detail-mode-note"),
@@ -161,12 +158,11 @@ const syncFilterLayout = () => { elements.filters.open = !narrowWorkspace.matche
 narrowWorkspace.addEventListener("change", syncFilterLayout);
 syncFilterLayout();
 
-const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 const isGerman = () => state.language === "de";
 const ui = (key, values) => textFor(state.language, key, values);
 const localizedProfile = (group, key, fallback) => profileLabel(state.language, group, key, fallback);
 const localizedSeverity = (level) => severityLabel(state.language, level);
-const { assignSpatialHierarchy, metricsForUnit } = createSpatialModel({ state, featureId, clamp });
+const { metricsForUnit } = createSpatialModel({ state, featureId });
 const { renderDetails, warningContextForUnit, warningContextStatus } = createResultsView({
   state, elements, isGerman, ui, localizedProfile, localizedSeverity, formatDate, formatTimestamp,
   featureName, metricsForUnit, selectedUnit, berlinToday, staleSourceNames
@@ -191,6 +187,7 @@ function formatDate(date) {
 }
 
 function formatTimestamp(value) {
+  if (!value) return isGerman() ? "unbekannt" : "unknown";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return isGerman() ? "nicht verfügbar" : "unavailable";
   return new Intl.DateTimeFormat(LOCALE_CODES[state.language], {
@@ -205,28 +202,56 @@ function freshnessText() {
   return isGerman() ? `vor ${hours} ${hours === 1 ? "Stunde" : "Stunden"} aktualisiert` : `updated ${hours} ${hours === 1 ? "hour" : "hours"} ago`;
 }
 
+let expiryTimer;
 function updateOperationalFreshness() {
-  const snapshotFreshness = freshnessStatus(state.liveData.generatedAt);
-  state.sourceFreshness = runtimeSourceFreshness(state.liveData.sourceFreshness);
-  state.freshness = state.sourceFreshness.stale
+  const now = Date.now();
+  const snapshotFreshness = freshnessStatus(state.liveData.generatedAt, now);
+  state.sourceFreshness = runtimeSourceFreshness(state.liveData.sourceFreshness, now);
+  const dateChanged = state.liveData.forecast.dates[2] !== berlinDate(now);
+  state.freshness = state.sourceFreshness.stale || dateChanged
     ? {
         ...snapshotFreshness,
-        label: isGerman() ? "Quelle veraltet" : "Source stale",
+        label: state.sourceFreshness.stale ? (isGerman() ? "Quelle veraltet" : "Source stale")
+          : (isGerman() ? "Tageswechsel" : "Forecast day changed"),
         className: "stale",
         stale: true,
-        sourceStale: true
+        dateChanged,
+        sourceStale: state.sourceFreshness.stale
       }
     : snapshotFreshness;
+  const feed = warningFeedFreshness(state.liveData.warnings, now);
+  const boundaries = [nextBerlinMidnight(now),
+    ...Object.values(state.sourceFreshness.sources).map(source => Date.parse(source.expiresAt) + 1),
+    Date.parse(feed.issuedAt) + feed.maximumAgeHours * 3_600_000 + 1];
+  clearTimeout(expiryTimer);
+  expiryTimer = setTimeout(refreshClock, Math.min(...boundaries.filter(time => time > now)) - now);
 }
 
-function staleSourceNames() {
-  const names = {
+function sourceNames() {
+  return {
     radolan: "RADOLAN",
     dwdTemperature: isGerman() ? "DWD-Temperatur" : "DWD temperature",
     ufz: isGerman() ? "UFZ-Boden" : "UFZ soil",
     dwdSoil: isGerman() ? "DWD-Boden" : "DWD soil"
   };
+}
+
+function staleSourceNames() {
+  const names = sourceNames();
   return state.sourceFreshness.staleSources.map((source) => names[source] || source).join(", ");
+}
+
+function validateSourceTimes(payload) {
+  const generated = Date.parse(payload?.generatedAt);
+  if (!Number.isFinite(generated) || generated > Date.now() + 5 * 60_000) {
+    throw new Error("Live forecast generation time is invalid");
+  }
+  const issues = sourcePolicyIssues(payload);
+  if (issues.length) throw new Error(issues.join(" "));
+  if (payload.forecast?.dates?.[2] !== berlinDate(generated)) throw new Error("Invalid forecast anchor date");
+  if (runtimeSourceFreshness(payload.sourceFreshness, generated).stale) {
+    throw new Error("Required observation was outside the freshness policy at generation");
+  }
 }
 
 function validateLivePayload(payload, basinFeatures) {
@@ -238,10 +263,7 @@ function validateLivePayload(payload, basinFeatures) {
   if (!Array.isArray(payload.basins) || payload.basins.length !== basinFeatures.length) {
     throw new Error("Live forecast basin coverage is incomplete");
   }
-  const generatedFreshness = freshnessStatus(payload.generatedAt);
-  if (!Number.isFinite(generatedFreshness.ageHours) || generatedFreshness.ageHours < -2) {
-    throw new Error("Live forecast generation time is invalid");
-  }
+  validateSourceTimes(payload);
   const sourceFreshness = payload.sourceFreshness?.sources;
   for (const source of ["radolan", "dwdTemperature", "ufz", "dwdSoil"]) {
     const status = sourceFreshness?.[source];
@@ -278,9 +300,6 @@ function visibleFeatures() {
   if (state.level === "district") {
     return state.districtFeatures.filter((feature) => !state.selectedState || featureId(feature, "district").startsWith(state.selectedState));
   }
-  if (state.selectedBasin && !state.basinById.get(state.selectedBasin)?.__districtId) {
-    return [state.basinById.get(state.selectedBasin)];
-  }
   if (state.selectedDistrict) return state.basinsByDistrict.get(state.selectedDistrict) || [];
   if (state.selectedState) return state.basinsByState.get(state.selectedState) || [];
   return state.basinFeatures;
@@ -296,38 +315,6 @@ function selectedUnit() {
   return { level: "state", id: state.selectedState, feature: state.stateById.get(state.selectedState) };
 }
 
-function basinIntersectsDistrict(basinId, districtId) {
-  if (!basinId || !districtId) return false;
-  return (state.overlapsByDistrict.get(districtId) || [])
-    .some((record) => String(record.HYBAS_ID) === String(basinId));
-}
-
-function validateSelection() {
-  if (!state.stateById.has(state.selectedState)) state.selectedState = DEFAULT_VIEW.selectedState;
-  if (state.selectedDistrict && !state.locations.some((item) => item.id === state.selectedDistrict)) state.selectedDistrict = null;
-  if (state.selectedBasin && !state.basinById.has(state.selectedBasin)) state.selectedBasin = null;
-
-  if (state.selectedBasin) {
-    const basin = state.basinById.get(state.selectedBasin);
-    if (!basinIntersectsDistrict(state.selectedBasin, state.selectedDistrict)) {
-      state.selectedDistrict = basin.__districtId || null;
-    }
-    if (state.selectedDistrict) {
-      state.selectedState = state.selectedDistrict.slice(0, 3);
-    } else if (basin.__stateId) {
-      state.selectedState = basin.__stateId;
-    }
-  } else if (state.selectedDistrict) {
-    state.selectedState = state.selectedDistrict.slice(0, 3);
-  }
-  if (state.level === "state") {
-    state.selectedDistrict = null;
-    state.selectedBasin = null;
-  } else if (state.level === "district") {
-    state.selectedBasin = null;
-  }
-}
-
 function persistViewState() {
   const query = serializeViewState(state);
   const next = `${window.location.pathname}?${query}${window.location.hash}`;
@@ -337,12 +324,23 @@ function persistViewState() {
 }
 
 let feedbackTimer = null;
+function renderNavigationFeedback() {
+  window.clearTimeout(feedbackTimer);
+  if (pendingView) {
+    elements.viewFeedback.textContent = isGerman()
+      ? "Regionsdetails werden geladen. Die bisherige Ansicht bleibt verfügbar."
+      : "Loading regional detail. Your previous view remains available.";
+  } else if (state.failedPatch) {
+    elements.viewFeedback.textContent = isGerman()
+      ? "Regionsdetails konnten nicht geladen werden. Die bisherige Ansicht bleibt erhalten. Erneut versuchen."
+      : "Regional detail could not load. Your previous view is preserved. Retry to try again.";
+  } else elements.viewFeedback.textContent = "";
+}
+
 function setViewFeedback(message) {
   window.clearTimeout(feedbackTimer);
   elements.viewFeedback.textContent = message;
-  feedbackTimer = window.setTimeout(() => {
-    elements.viewFeedback.textContent = "";
-  }, 4000);
+  feedbackTimer = window.setTimeout(renderNavigationFeedback, 4000);
 }
 
 function scopeFeature() {
@@ -352,6 +350,7 @@ function scopeFeature() {
 }
 
 function renderControls() {
+  const inputs = pendingView || state;
   elements.languageButtons.forEach((button) => {
     const active = button.dataset.language === state.language;
     button.classList.toggle("is-active", active);
@@ -377,30 +376,30 @@ function renderControls() {
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
   });
-  elements.dateInput.value = state.date;
+  elements.dateInput.value = inputs.date;
   elements.dateInput.min = state.availableDates[0];
   elements.dateInput.max = state.availableDates.at(-1);
-  const dateIndex = state.availableDates.indexOf(state.date);
+  const dateIndex = state.availableDates.indexOf(inputs.date);
   elements.previousDay.disabled = dateIndex <= 0;
   elements.nextDay.disabled = dateIndex < 0 || dateIndex >= state.availableDates.length - 1;
   const availableDateRange = `${formatDate(state.availableDates[0])} - ${formatDate(state.availableDates.at(-1))}`;
   elements.dateNote.textContent = state.freshness.stale
     ? isGerman()
-      ? `Abgelaufener Datenstand: ${availableDateRange}. Neuere Daten erfordern eine Aktualisierung.`
-      : `Expired snapshot: ${availableDateRange}. Newer dates require a data refresh.`
+      ? `Nur zur Auswertung · ${availableDateRange}. Aktuelle Hinweise pausieren.`
+      : `For review only · ${availableDateRange}. Current advice is paused.`
     : isGerman()
       ? `In diesem Datenstand verfügbar: ${availableDateRange}`
       : `Available in this snapshot: ${availableDateRange}`;
   elements.fieldContext.hidden = state.audience !== "farmers";
   elements.gardenContext.hidden = state.audience !== "gardeners";
-  elements.cropSelect.value = state.crop;
-  elements.stageSelect.value = state.stage;
-  elements.soilSelect.value = state.soil;
-  elements.farmGoalSelect.value = state.farmGoal;
-  elements.plantSelect.value = state.plant;
-  elements.gardenSettingSelect.value = state.gardenSetting;
-  elements.gardenSoilSelect.value = state.gardenSoil;
-  elements.gardenGoalSelect.value = state.gardenGoal;
+  elements.cropSelect.value = inputs.crop;
+  elements.stageSelect.value = inputs.stage;
+  elements.soilSelect.value = inputs.soil;
+  elements.farmGoalSelect.value = inputs.farmGoal;
+  elements.plantSelect.value = inputs.plant;
+  elements.gardenSettingSelect.value = inputs.gardenSetting;
+  elements.gardenSoilSelect.value = inputs.gardenSoil;
+  elements.gardenGoalSelect.value = inputs.gardenGoal;
   renderWorkbenchControls();
   if (state.updateStatus === "applying") setDataControlsDisabled(true);
 }
@@ -453,22 +452,24 @@ function renderSummary() {
       : isGerman() ? "Daten bereit" : "Data ready"
     : isGerman() ? `Modelldaten: ${localizedFreshnessLabel()}` : `${state.freshness.label} model feed`;
   elements.liveStatusBadge.className = `scenario-badge ${state.freshness.className}`;
+  const generated = formatTimestamp(state.liveData.generatedAt);
+  const reason = staleSourceNames() || (isGerman() ? "Prognosetag gewechselt" : "forecast day changed");
   elements.liveStatusText.textContent = plain
     ? state.freshness.stale
       ? isGerman()
-        ? "Einige Daten sind für aktuelle Hinweise zu alt. Die Werte bleiben zur Auswertung sichtbar, Handlungsvorschläge pausieren bis zur nächsten gültigen Aktualisierung."
-        : "Some data is too old for current advice. Scores remain visible for review, but actions are paused until the next valid update."
+        ? `Veraltet · ${reason}. Stand vom ${generated}. Werte bleiben sichtbar, Empfehlungen pausieren.`
+        : `Out of date · ${reason}. Generated ${generated}. Scores remain visible for review. Advice is paused.`
       : isGerman()
-        ? "Die Daten sind für diese Planungsansicht aktuell genug. Örtliche Warnungen bei amtlichen Diensten prüfen."
-        : "Inputs are current enough for this planning view. Check official sources for local warnings."
+        ? `Stand vom ${generated}. Die Messwerte liegen im gültigen Zeitfenster.`
+        : `Generated ${generated}. Observations are within their freshness limits.`
     : state.freshness.stale
     ? state.freshness.sourceStale
       ? isGerman()
-        ? `${staleSourceNames()} überschreiten die Laufzeitgrenze für Aktualität. Werte bleiben zur Prüfung sichtbar, Handlungsvorschläge werden unterdrückt.`
-        : `${staleSourceNames()} exceeded the runtime freshness policy. Scores remain visible for audit, but suggested actions are suppressed.`
+        ? `Stand vom ${generated}. Veraltete Quellen · ${reason}. Werte bleiben zur Prüfung sichtbar, Handlungsvorschläge werden unterdrückt.`
+        : `Generated ${generated}. Expired sources · ${reason}. Scores remain visible for review. Advice is paused.`
       : isGerman()
-        ? "Der letzte gültige Prognosedatenstand ist älter als 36 Stunden. Werte bleiben zur Prüfung sichtbar, Handlungsvorschläge werden unterdrückt."
-        : "The last valid forecast snapshot is older than 36 hours. Scores remain visible for audit, but suggested actions are suppressed."
+        ? `Stand vom ${generated}. Der Prognosetag hat gewechselt. Empfehlungen pausieren.`
+        : `Generated ${generated}. The forecast day has changed. Advice is paused.`
     : isGerman()
       ? `Datenstand ${freshnessText()}. Ausgangswerte: RADOLAN bis ${formatTimestamp(state.liveData.observations.radolan.periodEnd)}, ` +
         `DWD-Temperatur bis ${formatTimestamp(state.liveData.observations.dwdTemperature.observedAt)}, ` +
@@ -481,6 +482,20 @@ function renderSummary() {
         `DWD soil ${formatDate(state.liveData.soilMoisture.dwd.validAt.slice(0, 10))}. ` +
         "HeatLens remains decision support, not an official warning.";
   elements.forcingSource.textContent = `${state.liveData.forecast.sourceModel} ${isGerman() ? "über" : "via"} Open-Meteo`;
+  if (!state.freshness.stale) {
+    const [key, first] = Object.entries(state.sourceFreshness.sources)
+      .sort(([, a], [, b]) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))[0];
+    const name = sourceNames()[key];
+    elements.liveStatusText.textContent += isGerman()
+      ? ` Nächste Quellgrenze · ${name} bis ${formatTimestamp(first.expiresAt)}.`
+      : ` First source expiry · ${name} at ${formatTimestamp(first.expiresAt)}.`;
+  }
+  const feed = warningFeedFreshness(state.liveData.warnings);
+  const warningNote = document.querySelector("#warning-feed-note");
+  warningNote.hidden = feed.current;
+  warningNote.textContent = feed.current ? "" : isGerman()
+    ? `DWD-Warnungen nicht aktuell bestätigt · Ausgabe ${formatTimestamp(feed.issuedAt)}.`
+    : `DWD warnings unverified · issued ${formatTimestamp(feed.issuedAt)}.`;
   elements.sourceUpdated.textContent = formatTimestamp(state.liveData.generatedAt);
   elements.operationalStatus.textContent = state.freshness.stale
     ? state.freshness.sourceStale
@@ -520,15 +535,35 @@ function updateRegionSelect(features) {
     return node;
   });
   elements.regionSelect.replaceChildren(placeholder, ...nodes);
+  const districtIds = state.basinContext?.districtIds || [];
+  if (districtIds.length < 2) {
+    elements.basinDistrictSelect?.parentElement.remove();
+    elements.basinDistrictSelect = null;
+    return;
+  }
+  if (!elements.basinDistrictSelect) {
+    const label = document.createElement("label");
+    label.className = "region-select-label";
+    const select = document.createElement("select");
+    select.id = "basin-district-select";
+    select.addEventListener("change", () => applyViewPatch({ selectedDistrict: select.value }));
+    label.append(document.createElement("span"), select);
+    elements.regionSelect.parentElement.after(label);
+    elements.basinDistrictSelect = select;
+  }
+  const select = elements.basinDistrictSelect;
+  select.parentElement.firstChild.textContent = isGerman() ? "Überlappende Kreise im Bundesland" : "Overlapping districts in this state";
+  select.replaceChildren(...districtIds.map((id) =>
+    new Option(featureName(state.districtById.get(id), "district"), id, false, id === state.selectedDistrict)));
 }
 
-function selectMapUnit(level, id, drill = false) {
+function selectMapUnit(level, id, searchName = "") {
   const patch = level === "state"
-    ? { selectedState: id, selectedDistrict: null, selectedBasin: null, level: drill ? "district" : "state" }
+    ? { selectedState: id, selectedDistrict: null, selectedBasin: null, level: "state" }
     : level === "district"
       ? { selectedState: id.slice(0, 3), selectedDistrict: id, selectedBasin: null, level: "district" }
-      : { selectedBasin: id, level: "basin" };
-  return applyViewPatch(patch);
+      : { selectedState: state.selectedState, selectedDistrict: state.selectedDistrict, selectedBasin: id, level: "basin" };
+  return applyViewPatch({ ...patch, searchName });
 }
 
 function initializeMap() {
@@ -545,6 +580,7 @@ function initializeMap() {
     maxZoom: 14,
     preferCanvas: true,
     scrollWheelZoom: true,
+    trackResize: false,
     zoomControl: true,
     zoomSnap: 0.25
   });
@@ -557,6 +593,8 @@ function initializeMap() {
   tiles.on("tileload", () => elements.map.classList.remove("basemap-unavailable"));
   tiles.addTo(state.mapInstance);
   leaflet.control.scale({ imperial: false, maxWidth: 130 }).addTo(state.mapInstance);
+  if (window.ResizeObserver) new ResizeObserver(fitVisibleMap).observe(elements.map);
+  else window.addEventListener("resize", fitVisibleMap);
 }
 
 function selectedMapId() {
@@ -607,45 +645,56 @@ function frameKey() {
   return `basin:${state.selectedDistrict || state.selectedState || "germany"}`;
 }
 
+// A hidden tab has no usable pixel dimensions. Remember which geometry and
+// size were actually fitted so simply reopening the tab keeps manual zoom.
+function fitVisibleMap() {
+  const width = elements.map.clientWidth;
+  const height = elements.map.clientHeight;
+  if (!state.riskLayer || !width || !height) return;
+  const size = [width, height].join("x");
+  if (state.fittedSize === size) return;
+  const bounds = (state.scopeOverlay || state.riskLayer).getBounds();
+  if (!bounds.isValid()) return;
+  state.mapInstance.invalidateSize({ animate: false, pan: false });
+  state.mapInstance.fitBounds(bounds, {
+    animate: false,
+    maxZoom: state.level === "state" ? 6.5 : state.level === "district" ? 8.5 : 10.5,
+    padding: [18, 18]
+  });
+  state.fittedSize = size;
+}
+
 function rebuildMapLayers(features, nextFrameKey) {
   const leaflet = state.leaflet;
-  if (state.riskLayer) state.mapInstance.removeLayer(state.riskLayer);
-  if (state.scopeOverlay) state.mapInstance.removeLayer(state.scopeOverlay);
-  state.featureLayers.clear();
+  const featureLayers = new Map();
   const featureLevel = state.level;
-  state.riskLayer = leaflet.geoJSON({ type: "FeatureCollection", features }, {
+  const riskLayer = leaflet.geoJSON({ type: "FeatureCollection", features }, {
     style: mapStyle,
     onEachFeature: (feature, layer) => {
       const id = featureId(feature, featureLevel);
       layer.bindTooltip(tooltipContent(feature), { className: "heat-map-tooltip", direction: "top", sticky: true });
       layer.on("click", () => selectMapUnit(featureLevel, id));
-      state.featureLayers.set(id, layer);
+      featureLayers.set(id, layer);
     }
-  }).addTo(state.mapInstance);
+  });
   const scope = scopeFeature();
-  if (scope) {
-    state.scopeOverlay = leaflet.geoJSON(scope, {
-      interactive: false,
-      style: { color: "#142b38", fill: false, opacity: 0.88, weight: 3 }
-    }).addTo(state.mapInstance);
-  } else {
-    state.scopeOverlay = null;
+  const scopeOverlay = scope ? leaflet.geoJSON(scope, {
+    interactive: false,
+    style: { color: "#142b38", fill: false, opacity: 0.88, weight: 3 }
+  }) : null;
+  if (!riskLayer.getBounds().isValid() || (scopeOverlay && !scopeOverlay.getBounds().isValid())) {
+    throw new Error("Missing geometry for the selected map frame");
   }
-  const bounds = state.scopeOverlay?.getBounds() || state.riskLayer.getBounds();
-  if (bounds.isValid()) {
-    const fitOptions = {
-      animate: false,
-      maxZoom: state.level === "state" ? 6.5 : state.level === "district" ? 8.5 : 10.5,
-      padding: [18, 18]
-    };
-    const fitCurrentFrame = () => {
-      state.mapInstance.invalidateSize({ animate: false, pan: false });
-      state.mapInstance.fitBounds(bounds, fitOptions);
-    };
-    fitCurrentFrame();
-    window.requestAnimationFrame(fitCurrentFrame);
-  }
+  if (state.riskLayer) state.mapInstance.removeLayer(state.riskLayer);
+  if (state.scopeOverlay) state.mapInstance.removeLayer(state.scopeOverlay);
+  state.featureLayers = featureLayers;
+  state.riskLayer = riskLayer;
+  state.scopeOverlay = scopeOverlay;
+  riskLayer.addTo(state.mapInstance);
+  scopeOverlay?.addTo(state.mapInstance);
+  state.fittedSize = null;
   state.mapFrameKey = nextFrameKey;
+  window.requestAnimationFrame(fitVisibleMap);
 }
 
 function renderMap() {
@@ -661,7 +710,10 @@ function renderMap() {
     });
   }
   updateRegionSelect(features);
+}
 
+function renderMapLabels() {
+  const features = visibleFeatures();
   const stateName = state.selectedState ? featureName(state.stateById.get(state.selectedState), "state") : isGerman() ? "Deutschland" : "Germany";
   if (state.level === "state") {
     elements.scopeLabel.textContent = ui("nationalOverview");
@@ -732,7 +784,7 @@ function setPanel(panel) {
     tab.setAttribute("aria-selected", String(panel === name));
     tab.tabIndex = panel === name ? 0 : -1;
   }
-  if (panel === "map") window.requestAnimationFrame(() => state.mapInstance?.invalidateSize({ animate: false, pan: false }));
+  if (panel === "map") window.requestAnimationFrame(fitVisibleMap);
 }
 
 function renderWorkbenchControls() {
@@ -754,7 +806,7 @@ function renderWorkbenchControls() {
     button.dataset.date = date;
     const kind = date < today ? "past" : date === today ? "today" : "forecast";
     button.dataset.kind = kind;
-    button.setAttribute("aria-pressed", String(date === state.date));
+    button.setAttribute("aria-pressed", String(date === (pendingView || state).date));
     const kindLabel = ui(kind === "past" ? "datePast" : kind === "today" ? "dateToday" : "dateForecast");
     button.setAttribute("aria-label", `${formatDate(date)} · ${kindLabel}`);
     const day = document.createElement("strong");
@@ -807,6 +859,7 @@ function renderBreadcrumbs() {
   drill.addEventListener("click", () => applyViewPatch({ level: state.level === "state" ? "district" : "basin" }));
   nodes.push(drill);
   elements.breadcrumbs.replaceChildren(...nodes);
+  if (narrowWorkspace.matches) elements.breadcrumbs.scrollLeft = elements.breadcrumbs.scrollWidth;
 }
 
 function renderSourceHealth() {
@@ -816,7 +869,8 @@ function renderSourceHealth() {
     document.getElementById("source-details").append(elements.sourceHealth);
   }
   const names = { radolan: "RADOLAN", dwdTemperature: isGerman() ? "DWD-Temperatur" : "DWD temperature", ufz: "UFZ", dwdSoil: isGerman() ? "DWD-Boden" : "DWD soil" };
-  const rows = Object.entries(state.sourceFreshness.sources).map(([key, source]) => [names[key], `${source.current ? isGerman() ? "Aktuell" : "Current" : isGerman() ? "Veraltet / fehlt" : "Stale / missing"} · ${formatTimestamp(source.validAt)}`]);
+  const rows = Object.entries(state.sourceFreshness.sources).map(([key, source]) => [names[key],
+    `${source.current ? isGerman() ? "Aktuell" : "Current" : isGerman() ? "Veraltet / fehlt" : "Stale / missing"} · ${formatTimestamp(source.validAt)} · ${isGerman() ? "Grenze" : "Limit"} ${formatTimestamp(source.expiresAt)}`]);
   const warnings = warningFeedFreshness(state.liveData.warnings);
   rows.push([isGerman() ? "DWD-Warnfeed" : "DWD warning feed", `${warnings.current ? isGerman() ? "Aktuell" : "Current" : isGerman() ? "Gespeichert / nicht bestätigt" : "Saved / unverified"} · ${formatTimestamp(warnings.issuedAt)}`]);
   rows.push([isGerman() ? "Datenversion" : "Snapshot version", state.manifest.snapshotId]);
@@ -830,43 +884,23 @@ function renderSourceHealth() {
 
 function renderAll({ map = true } = {}) {
   if (!state.ready) return;
-  applyDocumentLanguage(document, state.language);
+  if (document.documentElement.lang !== state.language) applyDocumentLanguage(document, state.language);
   updateOperationalFreshness();
-  validateSelection();
   renderControls();
   renderSummary();
-  if (map) renderMap();
+  renderMapLabels();
   renderDetails();
   renderResolutionNote();
   if (state.level === "state" && !matchesDefaultContext(state)) elements.resolutionNote.textContent += isGerman()
     ? " Angepasste Werte werden für geladene Regionen berechnet; weitere Bundesländer zum Laden auswählen."
     : " Custom values are calculated for loaded regions; select another state to load its values.";
   renderSourceHealth();
+  if (map) renderMap();
   persistViewState();
 }
 
-function resetSpatialState() {
-  if (state.mapInstance && state.riskLayer) state.mapInstance.removeLayer(state.riskLayer);
-  if (state.mapInstance && state.scopeOverlay) state.mapInstance.removeLayer(state.scopeOverlay);
-  state.riskLayer = null;
-  state.scopeOverlay = null;
-  state.mapFrameKey = null;
-  state.featureLayers.clear();
-  state.stateFeatures = [];
-  state.districtFeatures = [];
-  state.basinFeatures = [];
-  [state.stateById, state.districtById, state.basinById, state.basinsByDistrict, state.basinsByState,
-    state.overlapsByDistrict, state.overlapsByState, state.districtProfile, state.stateProfile,
-    state.predictionCache, state.metricCache]
-    .forEach((map) => map.clear());
-  state.crosswalk = [];
-  state.liveData = null;
-  state.liveByBasin.clear();
-  state.availableDates = [];
-  state.loadedStates.clear();
-}
-
 function setDataControlsDisabled(disabled) {
+  if (elements.basinDistrictSelect) elements.basinDistrictSelect.disabled = disabled;
   document.querySelectorAll("[data-level], [data-audience], [data-layer], [data-detail], .field-context-controls select, #date-window button, #scope-breadcrumbs button").forEach((control) => { control.disabled = disabled; });
   for (const control of [elements.dateInput, elements.previousDay, elements.nextDay, elements.today,
     elements.locationSearch, elements.regionSelect, elements.shareView, elements.exportView, elements.resetSettings]) control.disabled = disabled;
@@ -887,86 +921,107 @@ function setLoading(loading) {
 }
 
 let navigationSequence = 0;
+let pendingView = null;
 let loadSequence = 0;
 let updateCheckTime = 0;
 
-function berlinToday() {
-  const values = Object.fromEntries(new Intl.DateTimeFormat("en", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" })
-    .formatToParts(new Date()).map(({ type, value }) => [type, value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
+function berlinToday() { return berlinDate(); }
 
-function mergeBundle(bundle) {
+// Build indexes off-screen. A malformed or superseded bundle must never clear
+// the current spatial indexes or leave a partly populated cache behind.
+function prepareBundle(base, bundle) {
   validateLivePayload(bundle.livePayload, bundle.basins.features);
-  const mergeFeatures = (current, next, key) => [...new Map([...current, ...next].map((feature) => [key(feature), feature])).values()];
-  state.districtFeatures = mergeFeatures(state.districtFeatures, bundle.districts.features, (feature) => feature.properties.NUTS_ID);
-  state.basinFeatures = mergeFeatures(state.basinFeatures, bundle.basins.features, (feature) => String(feature.properties.HYBAS_ID));
-  state.crosswalk = [...new Map([...state.crosswalk, ...bundle.crosswalk].map((record) => [`${record.NUTS_ID}|${record.HYBAS_ID}`, record])).values()];
+  // assignSpatialHierarchy annotates feature objects. Keep the immutable
+  // geometry arrays shared but isolate those annotations from the old view.
+  const mergeFeatures = (current, next, key) => [...new Map([...current, ...next].map((feature) => [key(feature), { ...feature }])).values()];
+  const spatial = emptySpatialData();
+  spatial.districtFeatures = mergeFeatures(base.districtFeatures, bundle.districts.features, (feature) => feature.properties.NUTS_ID);
+  spatial.basinFeatures = mergeFeatures(base.basinFeatures, bundle.basins.features, (feature) => String(feature.properties.HYBAS_ID));
+  spatial.crosswalk = [...base.crosswalk, ...bundle.crosswalk];
+  spatial.liveByBasin = new Map(base.liveByBasin);
   for (const basin of bundle.livePayload.basins) {
-    state.liveByBasin.set(String(basin.id), new Map(basin.days.map((day) => [day.date, { ...basin.context, ...day }])));
+    spatial.liveByBasin.set(String(basin.id), new Map(basin.days.map((day) => [day.date, { ...basin.context, ...day }])));
   }
-  state.loadedStates.add(bundle.stateId);
-  state.predictionCache.clear();
-  state.metricCache.clear();
-  assignSpatialHierarchy();
+  spatial.loadedStates = new Set(base.loadedStates).add(bundle.stateId);
+  createSpatialModel({ state: { ...base, ...spatial }, featureId }).assignSpatialHierarchy();
+  return spatial;
 }
 
-async function ensureState(stateId) {
-  if (state.loadedStates.has(stateId)) return;
-  const manifest = state.manifest;
-  const bundle = await dataClient.loadState(stateId, manifest);
-  if (state.manifest?.snapshotId !== manifest.snapshotId) throw new Error("The snapshot changed while loading this region");
-  mergeBundle(bundle);
+function commitView(changes) {
+  const previous = Object.fromEntries(Object.keys(changes).map((key) => [key, state[key]]));
+  const { riskLayer, scopeOverlay, mapFrameKey, featureLayers, fittedSize } = state;
+  Object.assign(state, changes);
+  try {
+    renderAll();
+  } catch (error) {
+    Object.assign(state, previous);
+    // A drawing failure can occur after the old layers were removed. Restore
+    // the same objects and viewport before repainting the previous controls.
+    if (state.riskLayer !== riskLayer) {
+      state.riskLayer?.remove();
+      state.scopeOverlay?.remove();
+      Object.assign(state, { riskLayer, scopeOverlay, mapFrameKey, featureLayers, fittedSize });
+      riskLayer?.addTo(state.mapInstance);
+      scopeOverlay?.addTo(state.mapInstance);
+    }
+    throw error;
+  }
 }
 
 function detailStateFor(view) {
-  return view.level !== "state" || !matchesDefaultContext(view)
-    ? view.selectedDistrict?.slice(0, 3) || view.selectedState : null;
+  return view.level !== "state" || !matchesDefaultContext(view) ? view.selectedState : null;
 }
 
-async function applyViewPatch(patch, { clearDateNotice = false, map = true } = {}) {
-  if (state.updateStatus === "applying") return;
+async function applyViewPatch(patch) {
+  if (state.updateStatus === "applying") return false;
   const sequence = ++navigationSequence;
-  const view = { ...state, ...patch };
+  const manifest = state.manifest;
+  const view = planRegion(viewIntent(pendingView || state, patch), state);
+  pendingView = view;
   const neededState = detailStateFor(view);
+  elements.retryLoad.hidden = true;
   try {
+    let spatial = null;
     if (neededState && !state.loadedStates.has(neededState)) {
-      state.detailLoading = true;
       elements.map.setAttribute("aria-busy", "true");
-      elements.viewFeedback.textContent = isGerman() ? "Details werden geladen; die Übersicht bleibt verfügbar." : "Loading regional detail; the overview remains available.";
-      await ensureState(neededState);
+      renderNavigationFeedback();
+      renderControls();
+      const bundle = await dataClient.loadState(neededState, manifest);
+      if (sequence !== navigationSequence || state.manifest !== manifest) return false;
+      spatial = prepareBundle(state, bundle);
     }
-    if (sequence !== navigationSequence) return;
-    Object.assign(state, patch);
-    if (clearDateNotice) state.dateAdjustment = null;
-    state.detailLoading = false;
+    const resolved = resolveRegion(view, spatial ? { ...state, ...spatial } : state);
+    const moved = state.selectedState !== resolved.selectedState || state.selectedDistrict !== resolved.selectedDistrict ||
+      state.selectedBasin !== resolved.selectedBasin;
+    pendingView = null;
+    commitView({ ...spatial, ...resolved });
+    if (moved || patch.searchName !== undefined) restoreSearch();
     state.failedPatch = null;
-    state.selectionNotice = false;
-    elements.retryLoad.hidden = true;
     delete elements.retryLoad.dataset.region;
     elements.map.setAttribute("aria-busy", "false");
-    elements.viewFeedback.textContent = "";
-    renderAll({ map });
-    if (narrowWorkspace.matches && (patch.selectedState || patch.selectedDistrict || patch.selectedBasin)) {
+    renderNavigationFeedback();
+    if (narrowWorkspace.matches && moved) {
       const hadFilterFocus = elements.filters.contains(document.activeElement);
       elements.filters.open = false;
       if (hadFilterFocus) elements.filterSummary.focus({ preventScroll: true });
     }
+    return true;
   } catch (error) {
-    if (sequence !== navigationSequence) return;
-    state.detailLoading = false;
+    if (sequence !== navigationSequence || state.manifest !== manifest) return false;
+    pendingView = null;
+    renderAll();
+    restoreSearch();
     elements.map.setAttribute("aria-busy", "false");
     elements.retryLoad.hidden = false;
     elements.retryLoad.disabled = false;
     elements.retryLoad.dataset.region = neededState || "";
-    elements.viewFeedback.textContent = isGerman()
-      ? "Regionsdetails konnten nicht geladen werden. Die bisherige Ansicht bleibt erhalten. Erneut versuchen."
-      : "Regional detail could not load. Your previous view is preserved. Retry to try again.";
-    state.failedPatch = patch;
+    state.failedPatch = view;
+    renderNavigationFeedback();
     console.error(error);
     // A deployment may have retired the old immutable URL. Offer the new
     // snapshot while keeping the already verified view on screen.
     checkForUpdates();
+    return false;
   }
 }
 
@@ -983,6 +1038,7 @@ function renderUpdateStatus() {
 }
 
 async function checkForUpdates({ quiet = false } = {}) {
+  refreshClock();
   if (state.loading || ["checking", "applying"].includes(state.updateStatus)) return;
   if (quiet && Date.now() - updateCheckTime < 5 * 60_000) return;
   updateCheckTime = Date.now();
@@ -992,6 +1048,10 @@ async function checkForUpdates({ quiet = false } = {}) {
   try {
     const manifest = await dataClient.checkManifest();
     if (sequence !== loadSequence || state.updateStatus !== "checking") return;
+    if (Date.parse(manifest.generatedAt) < Date.parse(state.manifest.generatedAt)) {
+      state.pendingManifest = null;
+      throw new Error("The published manifest predates the loaded snapshot");
+    }
     state.pendingManifest = manifest.snapshotId !== state.manifest?.snapshotId ? manifest : null;
     state.reloadRequired = false;
     state.updateStatus = state.pendingManifest ? "available" : quiet ? "idle" : "current";
@@ -1011,6 +1071,7 @@ function renderLoadFailure() {
   elements.mapStatus.setAttribute("role", "alert");
   elements.mapStatus.textContent = message;
   elements.regionSummary.textContent = message;
+  elements.qualityNote.hidden = true;
   elements.riskLevel.textContent = isGerman() ? "Nicht verfügbar" : "Unavailable";
   elements.actionList.replaceChildren();
   elements.toggleActions.hidden = true;
@@ -1025,6 +1086,9 @@ function renderLoadFailure() {
 async function loadApplication({ manifest: suppliedManifest } = {}) {
   const sequence = ++loadSequence;
   ++navigationSequence;
+  pendingView = null;
+  state.failedPatch = null;
+  renderNavigationFeedback();
   const hadOverview = state.ready;
   if (!hadOverview) setLoading(true);
   state.updateStatus = "applying";
@@ -1035,61 +1099,42 @@ async function loadApplication({ manifest: suppliedManifest } = {}) {
     initializeMap();
     const next = await dataClient.loadOverview(suppliedManifest || {});
     if (sequence !== loadSequence) return;
+    validateSourceTimes(next.metadata);
     const d3 = globalThis.d3;
     if (!d3?.geoCentroid) throw new Error("Bundled D3 geography library unavailable");
     const requested = hadOverview ? state.date : state.requestedDate;
-    const intended = Object.fromEntries(Object.keys(DEFAULT_VIEW).map((key) => [key, state[key]]));
-    let selectionAdjusted = false;
-    if (!next.manifest.states[intended.selectedState]) { intended.selectedState = DEFAULT_VIEW.selectedState; selectionAdjusted = true; }
-    const linkedDistrict = intended.selectedDistrict && next.locations.find((item) => item.level === "district" && item.id === intended.selectedDistrict);
-    if (intended.selectedDistrict && !linkedDistrict) {
-      intended.selectedDistrict = null; intended.selectedBasin = null; intended.level = "state"; selectionAdjusted = true;
-    } else if (linkedDistrict) intended.selectedState = linkedDistrict.stateId;
-    if (intended.selectedBasin && !next.overview.basinIndex?.some((item) => item.id === intended.selectedBasin && item.stateId)) {
-      intended.selectedBasin = null; intended.level = intended.selectedDistrict ? "district" : "state"; selectionAdjusted = true;
-    }
-    if (intended.selectedBasin && !intended.selectedDistrict) {
-      const basin = next.overview.basinIndex?.find((item) => item.id === intended.selectedBasin);
-      if (basin?.districtId) { intended.selectedDistrict = basin.districtId; intended.selectedState = basin.stateId; }
-    }
+    const intended = planRegion(viewIntent(state), next);
     const nextFallback = next.manifest.forecastDates.includes(berlinToday()) ? berlinToday()
       : next.manifest.forecastDates[next.metadata.forecast.pastDays || 0];
     const nextDate = resolveForecastSelection(requested, next.manifest.forecastDates, nextFallback);
     intended.date = nextDate.date;
+    intended.dateAdjustment = nextDate.adjusted ? nextDate : null;
     const neededState = detailStateFor(intended);
     const preparedBundle = hadOverview && neededState ? await dataClient.loadState(neededState, next.manifest) : null;
     if (sequence !== loadSequence) return;
     intended.language = state.language;
-    // Only commit a complete, verified overview. Failed update downloads leave the current view intact.
-    resetSpatialState();
-    state.d3 = d3;
-    state.manifest = next.manifest;
-    state.overview = next.overview;
-    state.locations = next.locations.map((item) => ({ ...item, stateName: next.locations.find((parent) => parent.level === "state" && parent.id === item.stateId)?.name || "" }));
-    state.stateFeatures = next.states.features;
-    state.liveData = { ...next.metadata, basins: [] };
-    state.availableDates = [...state.liveData.forecast.dates];
-    state.stateFeatures.forEach((feature) => state.stateById.set(featureId(feature, "state"), feature));
-    for (const [id, profile] of Object.entries(next.profiles)) state.stateProfile.set(id, profile);
-    state.date = nextDate.date;
-    state.dateAdjustment = nextDate.adjusted ? nextDate : null;
-    state.selectionNotice = selectionAdjusted;
-    // Render the useful national view before downloading district or personalised detail.
-    state.selectedState = intended.selectedState;
-    state.level = "state";
-    state.selectedDistrict = null;
-    state.selectedBasin = null;
-    if (preparedBundle) { mergeBundle(preparedBundle); Object.assign(state, intended); }
-    else if (!matchesDefaultContext(state)) Object.assign(state, DEFAULT_CONTEXT_FOR_AUDIENCE(state.audience));
-    state.ready = true;
-    state.pendingManifest = null;
-    state.reloadRequired = false;
-    state.failedPatch = null;
-    state.updateStatus = "current";
+    // Validate the new indexes and requested path before replacing a working
+    // snapshot. On first load keep the national overview usable during fetch.
+    const candidate = {
+      ...emptySpatialData(), d3, manifest: next.manifest, overview: next.overview,
+      locations: next.locations.map((item) => ({ ...item, stateName: next.locations.find((parent) => parent.level === "state" && parent.id === item.stateId)?.name || "" })),
+      stateFeatures: next.states.features,
+      liveData: { ...next.metadata, basins: [] },
+      availableDates: [...next.metadata.forecast.dates],
+      mapFrameKey: null, ready: true, pendingManifest: null, reloadRequired: false, failedPatch: null, updateStatus: "current"
+    };
+    candidate.stateFeatures.forEach((feature) => candidate.stateById.set(featureId(feature, "state"), feature));
+    for (const [id, profile] of Object.entries(next.profiles)) candidate.stateProfile.set(id, profile);
+    if (preparedBundle) Object.assign(candidate, prepareBundle(candidate, preparedBundle));
+    const view = !preparedBundle && neededState
+      ? { ...intended, ...DEFAULT_CONTEXT_FOR_AUDIENCE(intended.audience), level: "state",
+          selectedDistrict: null, selectedBasin: null, basinContext: null }
+      : resolveRegion(intended, candidate);
     setLoading(false);
     elements.retryLoad.hidden = true;
-    renderAll();
-    if (!preparedBundle && detailStateFor(intended)) await applyViewPatch(intended);
+    elements.mapStatus.setAttribute("role", "status");
+    commitView({ ...candidate, ...view });
+    if (!preparedBundle && neededState) await applyViewPatch(intended);
   } catch (error) {
     if (sequence !== loadSequence) return;
     setLoading(false);
@@ -1104,7 +1149,10 @@ async function loadApplication({ manifest: suppliedManifest } = {}) {
       renderLoadFailure();
     }
     console.error(error);
-    if (hadOverview) renderControls();
+    if (hadOverview) {
+      renderAll();
+      restoreSearch();
+    }
   }
   renderUpdateStatus();
 }
@@ -1116,6 +1164,7 @@ function DEFAULT_CONTEXT_FOR_AUDIENCE(audience) {
 }
 
 function currentSnapshot() {
+  refreshClock();
   const unit = selectedUnit();
   const metrics = metricsForUnit(unit.level, unit.id);
   const score = scoreForLayer(metrics, state.layer);
@@ -1130,7 +1179,11 @@ function currentSnapshot() {
       sourceModel: state.liveData.forecast.sourceModel,
       operationalData: true,
       calibratedWarningService: false,
-      freshness: state.freshness.label
+      freshness: state.freshness.label,
+      sourceFreshness: state.sourceFreshness,
+      forecastAnchor: state.liveData.forecast.dates[2],
+      guidanceStatus: metrics.available === false ? "unavailable" : state.date < berlinToday() ? "historical"
+        : state.freshness.stale ? "paused" : "current"
     },
     view: {
       language: state.language,
@@ -1152,7 +1205,15 @@ function currentSnapshot() {
         adviceFocus: state.gardenGoal
       }
     },
-    region: { id: unit.id, name: featureName(unit.feature, unit.level), level: unit.level },
+    region: {
+      id: unit.id, name: featureName(unit.feature, unit.level), level: unit.level,
+      stateId: state.selectedState, districtId: state.selectedDistrict,
+      ...(state.basinContext ? {
+        intersectingStateIds: state.basinContext.stateIds,
+        districtIdsInState: state.basinContext.districtIds,
+        selectionBasis: state.basinContext.basis
+      } : {})
+    },
     risk: { score, severity: severity(score).label, metrics },
     officialWarnings: state.liveData.warnings,
     warningContext: warningContextForUnit(unit),
@@ -1188,23 +1249,32 @@ function exportSnapshot() {
   link.download = `heatlens-${snapshot.region.id}-${state.date}.json`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
-  setViewFeedback(isGerman() ? "Aktueller Prognosedatenstand als JSON exportiert." : "Live forecast snapshot exported as JSON.");
+  setViewFeedback(isGerman() ? "Datenstand als JSON exportiert." : "Snapshot exported as JSON.");
 }
 
-installLocationSearch({
+const locationSearch = installLocationSearch({
   input: elements.locationSearch, list: elements.locationResults, status: elements.searchStatus,
   getItems: () => state.locations,
   label: (item, count) => item
     ? `${item.name} · ${ui(item.level === "state" ? "searchStateType" : "searchDistrictType")}${item.level === "district" ? ` · ${item.stateName}` : ""}`
     : ui(count ? "searchResultsCount" : "searchNoResults", { count }),
-  onSelect: (item) => selectMapUnit(item.level, item.id)
+  onSelect: (item) => selectMapUnit(item.level, item.id, item.name)
 });
+
+function restoreSearch() {
+  locationSearch.close();
+  elements.locationSearch.value = state.searchName || "";
+  elements.searchStatus.textContent = ui("locationSearchHelp");
+}
 
 elements.languageButtons.forEach((button) => {
   button.addEventListener("click", () => {
     if (button.dataset.language === state.language) return;
     state.language = button.dataset.language;
+    if (pendingView) pendingView.language = state.language;
+    if (state.failedPatch) state.failedPatch.language = state.language;
     applyDocumentLanguage(document, state.language);
+    renderNavigationFeedback();
     if (state.ready) renderAll();
     else {
       if (state.loading) setLoading(true);
@@ -1222,7 +1292,7 @@ document.querySelectorAll("[data-level]").forEach((button) => button.addEventLis
 }));
 document.querySelectorAll("[data-audience]").forEach((button) => button.addEventListener("click", () => applyViewPatch({ audience: button.dataset.audience })));
 document.querySelectorAll("[data-layer]").forEach((button) => button.addEventListener("click", () => applyViewPatch({ layer: button.dataset.layer })));
-document.querySelectorAll("[data-detail]").forEach((button) => button.addEventListener("click", () => applyViewPatch({ detail: button.dataset.detail }, { map: false })));
+document.querySelectorAll("[data-detail]").forEach((button) => button.addEventListener("click", () => applyViewPatch({ detail: button.dataset.detail })));
 
 [
   [elements.cropSelect, "crop", FIELD_CONTEXTS.crops], [elements.stageSelect, "stage", FIELD_CONTEXTS.stages],
@@ -1235,18 +1305,17 @@ document.querySelectorAll("[data-detail]").forEach((button) => button.addEventLi
 
 function selectDate(date) {
   if (!state.availableDates.includes(date)) return;
-  return applyViewPatch({ date }, { clearDateNotice: true });
+  return applyViewPatch({ date, dateAdjustment: null });
 }
 elements.dateInput.addEventListener("change", () => {
   if (state.availableDates.includes(elements.dateInput.value)) selectDate(elements.dateInput.value);
-  else { elements.dateInput.value = state.date; setViewFeedback(isGerman() ? "Ein Datum aus dem verfügbaren Zeitraum wählen." : "Choose a date within the available window."); }
+  else { elements.dateInput.value = (pendingView || state).date; setViewFeedback(isGerman() ? "Ein Datum aus dem verfügbaren Zeitraum wählen." : "Choose a date within the available window."); }
 });
-elements.previousDay.addEventListener("click", () => selectDate(state.availableDates[state.availableDates.indexOf(state.date) - 1]));
-elements.nextDay.addEventListener("click", () => selectDate(state.availableDates[state.availableDates.indexOf(state.date) + 1]));
+elements.previousDay.addEventListener("click", () => selectDate(state.availableDates[state.availableDates.indexOf((pendingView || state).date) - 1]));
+elements.nextDay.addEventListener("click", () => selectDate(state.availableDates[state.availableDates.indexOf((pendingView || state).date) + 1]));
 elements.today.addEventListener("click", () => {
   const resolution = resolveForecastSelection(berlinToday(), state.availableDates, state.date);
-  state.dateAdjustment = resolution.adjusted ? resolution : null;
-  applyViewPatch({ date: resolution.date });
+  applyViewPatch({ date: resolution.date, dateAdjustment: resolution.adjusted ? resolution : null });
 });
 elements.regionSelect.addEventListener("change", () => { if (elements.regionSelect.value) selectMapUnit(state.level, elements.regionSelect.value); });
 elements.scopeBack.addEventListener("click", () => applyViewPatch(state.level === "basin" && state.selectedDistrict
@@ -1276,31 +1345,36 @@ elements.toggleActions.addEventListener("click", () => {
   elements.toggleActions.textContent = ui(expanded ? "fewerActions" : "moreActions");
 });
 elements.resetSettings.addEventListener("click", async () => {
-  await applyViewPatch(DEFAULT_CONTEXT_FOR_AUDIENCE(state.audience));
-  setViewFeedback(ui("resetPersonalisationFeedback"));
+  if (await applyViewPatch(DEFAULT_CONTEXT_FOR_AUDIENCE(state.audience))) setViewFeedback(ui("resetPersonalisationFeedback"));
 });
 elements.trend.addEventListener("click", (event) => {
   const date = event.target.closest("circle[data-date]")?.dataset.date;
   if (date) selectDate(date);
 });
 window.addEventListener("popstate", () => {
-  const view = parseViewState(window.location.search, browserLanguage);
+  const view = linkedView(window.location.search, browserLanguage);
+  const requestedDate = new URLSearchParams(window.location.search).get("date");
   if (state.ready) {
-    const resolution = resolveForecastSelection(new URLSearchParams(window.location.search).get("date"), state.availableDates, berlinToday());
-    state.dateAdjustment = resolution.adjusted ? resolution : null;
-    applyViewPatch({ ...view, date: resolution.date });
-  } else Object.assign(state, view);
+    const resolution = resolveForecastSelection(requestedDate, state.availableDates, berlinToday());
+    applyViewPatch({ ...view, date: resolution.date, dateAdjustment: resolution.adjusted ? resolution : null });
+  } else Object.assign(state, view, { requestedDate });
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && state.ready) checkForUpdates({ quiet: true }); });
-window.setInterval(() => {
+function refreshClock() {
   if (!state.ready) return;
-  const previousStatus = `${state.freshness.label}|${Math.floor(state.freshness.ageHours || 0)}|${state.sourceFreshness.staleSources.join()}`;
+  const status = () => [state.freshness.label, Math.floor(state.freshness.ageHours || 0),
+    state.sourceFreshness.staleSources.join(), state.freshness.dateChanged].join("|");
+  const previousStatus = status();
   updateOperationalFreshness();
-  const nextStatus = `${state.freshness.label}|${Math.floor(state.freshness.ageHours || 0)}|${state.sourceFreshness.staleSources.join()}`;
   const warningStatus = warningContextStatus(warningContextForUnit(selectedUnit()));
-  if (previousStatus !== nextStatus || state.warningContextStatus !== warningStatus) renderAll({ map: false });
-  if (!document.hidden) checkForUpdates({ quiet: true });
-}, 60_000);
+  if (previousStatus !== status() || state.warningContextStatus !== warningStatus) renderAll({ map: false });
+}
+function resumeChecks() {
+  if (!document.hidden && state.ready) checkForUpdates({ quiet: true });
+}
+document.addEventListener("visibilitychange", resumeChecks);
+window.addEventListener("online", resumeChecks);
+window.addEventListener("pageshow", resumeChecks);
+window.setInterval(resumeChecks, 60_000);
 
 applyDocumentLanguage(document, state.language);
 loadApplication();

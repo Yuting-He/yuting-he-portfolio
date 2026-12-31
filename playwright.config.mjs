@@ -18,11 +18,5 @@ export default defineConfig({
     video: "off"
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } } }],
-  webServer: {
-    command: "node scripts/serve.mjs",
-    url: "http://127.0.0.1:4191/heatwave-demo.html",
-    env: { PORT: "4191" },
-    timeout: 120_000,
-    reuseExistingServer: !process.env.CI
-  }
+  globalSetup: "./tests/browser/setup.mjs"
 });

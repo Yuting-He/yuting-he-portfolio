@@ -3,16 +3,20 @@ import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { MODEL_VERSION } from "../heatwave-model.js";
+import { AUDIENCES, MODEL_VERSION, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { regionalMetrics } from "./build-heatlens-assets.mjs";
 import { createHeatlensDataClient } from "../heatwave-data.js";
-import { checkLiveFreshness, PUBLICATION_SOURCE_LIMIT_HOURS } from "./check-live-freshness.mjs";
+import { checkLiveFreshness } from "./check-live-freshness.mjs";
+import { candidateQuality } from "./validate-candidate.mjs";
+import { requestRecovery } from "./release-clock.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const HOUR = 3_600_000;
 export const VERIFIED_FRONTEND_FILES = Object.freeze([
   "heatwave-demo.js", "heatwave-model.js", "heatwave-state.js", "heatwave-warnings.js", "heatwave-data.js",
+  "heatwave-freshness.js", "heatwave-navigation.js",
   "heatwave-controls.js", "heatwave-spatial.js", "heatwave-results.js", "heatwave-i18n.js",
-  "heatwave-language.js", "heatwave-language-de.js", "heatwave-demo.css", "styles.css"
+  "heatwave-language.js", "heatwave-language-de.js", "heatwave-demo.css", "styles.css", "portfolio.js",
+  "assets/portfolio/munich-overlap.svg"
 ]);
 export const VERIFIED_BINARY_FILES = Object.freeze([
   "assets/portfolio/hero-desktop.webp", "assets/portfolio/hero-mobile.webp",
@@ -25,6 +29,27 @@ const digestText = (text) => createHash("sha256").update(text.replaceAll("\r\n",
 const digestBytes = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const fail = (message, { retryable = false, code = "INVALID_DEPLOYMENT" } = {}) => Object.assign(new Error(message), { retryable, code });
 
+// An intact file hash alone cannot tell whether an overview was actually
+// recalculated after an exclusion. Rebuild only the affected state-days.
+function verifyLocalCoverage(bundle, overview, manifest) {
+  if (!manifest.quarantine.length) return;
+  const { stateId, crosswalk, livePayload } = bundle;
+  const ids = new Set(livePayload.basins.map(basin => String(basin.id)));
+  const dates = new Set(manifest.quarantine.filter(item => ids.has(item.basinId)).map(item => item.date));
+  for (const date of dates) {
+    const index = manifest.forecastDates.indexOf(date);
+    const predictions = new Map(livePayload.basins.map(basin => [String(basin.id),
+      buildLiveBasinPrediction({ id: basin.id }, { ...basin.context, ...basin.days[index] })]));
+    for (const audience of Object.keys(AUDIENCES)) {
+      const expected = regionalMetrics(predictions, crosswalk, overview.profiles[stateId], audience);
+      const actual = overview.metricsByState[stateId]?.[audience]?.[date];
+      if (!isDeepStrictEqual(actual, JSON.parse(JSON.stringify(expected)))) {
+        throw fail(`Incorrect local coverage or scores for ${stateId} on ${date} (${audience})`);
+      }
+    }
+  }
+}
+
 function verifyForecast(dataset, manifest, now) {
   if (dataset?.schema !== "heatlens-live/v3" || dataset.generatedAt !== manifest.generatedAt ||
       dataset.forecast?.dates?.join() !== manifest.forecastDates.join() || dataset.forecast.pastDays !== 2 ||
@@ -36,12 +61,9 @@ function verifyForecast(dataset, manifest, now) {
   if (!Number.isFinite(generatedTime) || generatedTime > now + 5 * 60_000) throw fail("Published snapshot has an invalid or future generation time");
   const atGeneration = checkLiveFreshness(dataset, generatedTime);
   if (atGeneration.status !== "ready") throw fail(`Snapshot was not valid at its recorded generation time: ${atGeneration.issues.join(" ")}`);
-  for (const [name, maximumAgeHours] of Object.entries(PUBLICATION_SOURCE_LIMIT_HOURS)) {
-    const policy = dataset.sourceFreshness?.sources?.[name];
-    if (policy?.maximumAgeHours !== maximumAgeHours || policy.validAt !== atGeneration.sources[name].validAt) {
-      throw fail(`Published ${name} runtime freshness policy does not match its original source time or limit`);
-    }
-  }
+  const quality = candidateQuality(dataset);
+  if (quality.issueCount) throw fail("Published forecast failed quality checks: " + JSON.stringify(quality.issues[0]));
+  if (!isDeepStrictEqual(quality.quarantine, manifest.quarantine)) throw fail("Published isolation list differs from forecast");
   const ids = new Set();
   const fields = ["tmaxC", "tminC", "apparentMaxC", "precipitationMm", "precipitation1hMaxMm", "et0Mm",
     "vpdMaxKpa", "soilMoistureM3M3", "heatPersistenceDays", "dryPersistenceDays", "waterBalance3dMm", "completeness"];
@@ -67,6 +89,7 @@ export async function verifyLiveSite({
   baseUrl = "https://yuting-he.github.io/yuting-he-portfolio/", expectedCommit = process.env.GITHUB_SHA,
   expectedSnapshotId = process.env.HEATLENS_EXPECTED_SNAPSHOT_ID, fetchImpl = fetch, root = ROOT,
   reportPath = resolve(root, "artifacts/live-site-verification.json"), attempts = 6, delayMs = 5_000,
+  archiveDir, candidateDir, allStates = false,
   timeoutMs = 15_000, now = Date.now, waitImpl = (ms) => new Promise((done) => setTimeout(done, ms))
 } = {}) {
   const clock = () => typeof now === "function" ? now() : now;
@@ -143,7 +166,15 @@ export async function verifyLiveSite({
             return { path, matchesCheckout: true, bytes: served.byteLength, sha256 };
           }))
         ]);
-        const freshness = verifyForecast(dataset, manifest, clock());
+        if (candidateDir) {
+          for (const [file, value] of [["build-info.json", info], ["assets/live/manifest.json", manifest],
+            ["assets/live/forecast.json", dataset]]) {
+            if (!isDeepStrictEqual(value, JSON.parse(await readFile(resolve(candidateDir, file), "utf8")))) {
+              throw fail("Public data differs from the release candidate: " + file, { code: "DATA_NOT_PROPAGATED", retryable: true });
+            }
+          }
+        }
+        verifyForecast(dataset, manifest, clock());
         const { basins, ...metadata } = dataset;
         const { basins: regionalBasins, ...regionalMetadata } = bundle.livePayload;
         if (!isDeepStrictEqual(metadata, overview.overview.metadata) || !isDeepStrictEqual(metadata, regionalMetadata)) {
@@ -153,13 +184,43 @@ export async function verifyLiveSite({
         if (regionalBasins.some((basin) => !isDeepStrictEqual(basin, byId.get(String(basin.id))))) {
           throw fail("Published regional basin values differ from the full snapshot");
         }
-        if (info.publicationMode === "live" && freshness.status !== "ready") {
-          throw fail(`Live deployment failed its real-clock freshness check: ${freshness.issues.join(" ")}`);
+        verifyLocalCoverage(bundle, overview, manifest);
+        const verifiedStates = [stateId];
+        if (allStates || archiveDir) {
+          const remaining = Object.keys(manifest.states).filter(id => id !== stateId);
+          if (remaining.length !== 15) throw fail("Expected all 16 German states");
+          while (remaining.length) {
+            const batch = remaining.splice(0, 4);
+            const states = await Promise.all(batch.map(id => client.loadState(id, manifest)));
+            for (const state of states) {
+              const { basins: rows, ...meta } = state.livePayload;
+              if (!isDeepStrictEqual(metadata, meta) || rows.some(basin => !isDeepStrictEqual(basin, byId.get(String(basin.id))))) {
+                throw fail("Regional source or values differ from the full snapshot: " + state.stateId);
+              }
+              verifyLocalCoverage(state, overview, manifest);
+              verifiedStates.push(state.stateId);
+            }
+          }
         }
-        const stale = freshness.snapshotAgeHours > 36 || Object.values(freshness.sources).some((source) => source.status !== "available");
+        const freshness = checkLiveFreshness(dataset, clock());
+        Object.assign(report, { commit: info.commit, snapshotId: manifest.snapshotId,
+          generatedAt: manifest.generatedAt, publicationMode: info.publicationMode, freshness, verifiedStates,
+          quarantine: manifest.quarantine });
+        if (info.publicationMode === "live" && freshness.status !== "ready") {
+          const rollover = freshness.dateChanged && freshness.issues.length === 1;
+          throw fail(`Live deployment failed its real-clock freshness check: ${freshness.issues.join(" ")}`,
+            { code: rollover ? "BERLIN_ROLLOVER" : "STALE_DEPLOYMENT" });
+        }
+        const stale = freshness.dateChanged || freshness.snapshotAgeHours > 36 ||
+          Object.values(freshness.sources).some((source) => source.status !== "available");
+        if (archiveDir) {
+          await mkdir(archiveDir, { recursive: true });
+          for (const [name, data] of [["build-info", info], ["manifest", manifest], ["forecast", dataset]]) {
+            await writeFile(resolve(archiveDir, name + ".json"), JSON.stringify(data) + "\n");
+          }
+        }
         Object.assign(result, { status: "success", snapshotId: manifest.snapshotId, generatedAt: manifest.generatedAt });
-        Object.assign(report, { status: "success", commit: info.commit, snapshotId: manifest.snapshotId,
-          generatedAt: manifest.generatedAt, publicationMode: info.publicationMode,
+        Object.assign(report, { status: "success", forecastSha256: digestText(JSON.stringify(dataset)),
           freshnessStatus: stale ? "stale" : freshness.snapshotAgeHours > 18 ? "delayed" : "current",
           freshness, basinCount: basins.length, forecastDates: manifest.forecastDates, representativeState: stateId,
           overviewIntegrityVerified: true, regionalIntegrityVerified: true, files, binaryFiles });
@@ -181,13 +242,26 @@ export async function verifyLiveSite({
   if (report.status === "success") delete report.error;
   report.finishedAt = new Date(clock()).toISOString();
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  if (report.status === "success" && archiveDir) {
+    await writeFile(resolve(archiveDir, "live-site-verification.json"), JSON.stringify(report, null, 2) + "\n");
+  }
   return report;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const report = await verifyLiveSite({ baseUrl: process.env.HEATLENS_SITE_URL || undefined });
+  const archive = process.argv.includes("--archive");
+  const report = await verifyLiveSite({ baseUrl: process.env.HEATLENS_SITE_URL || undefined,
+    ...(archive ? { archiveDir: resolve(ROOT, "artifacts/verified-release"), candidateDir: resolve(ROOT, "_site"),
+      timeoutMs: 40_000, attempts: 4 } : {}) });
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const observed = report.attempts.at(-1);
+    await writeFile(process.env.GITHUB_STEP_SUMMARY,
+      `Pages deployed. Public verification **${report.status}**. Observed commit ${observed?.commit ?? "unknown"}, snapshot ${observed?.snapshotId ?? "unknown"}.\n\n`,
+      { flag: "a" });
+  }
   if (report.status !== "success") {
     console.error(`Live-site verification failed: ${report.error?.message || "unknown failure"}`);
-    process.exitCode = 1;
+    if (report.error?.code !== "BERLIN_ROLLOVER" ||
+        !await requestRecovery(Date.parse(report.generatedAt), Date.parse(report.finishedAt))) process.exitCode = 1;
   } else console.log(`Live-site verification passed: commit ${report.commit}; snapshot ${report.snapshotId}; ${report.basinCount} basins x ${report.forecastDates.length} days; ${report.publicationMode}/${report.freshnessStatus}.`);
 }

@@ -1,8 +1,14 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { renameSync, writeFileSync } from "node:fs";
+import { berlinDate } from "../heatwave-freshness.js";
+import { crossedMidnight, requestRecovery } from "./release-clock.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DWD_STATION_URLS, fetchDwdTemperatureContext } from "./dwd-stations.mjs";
 import { fetchGridContexts, GRID_SOURCE_URLS } from "./grid-sources.mjs";
+import { requiredSourceRecords, SOURCE_FRESHNESS_LIMIT_HOURS, SOURCE_POLICY_VERSION } from "../heatwave-freshness.js";
+
+export { SOURCE_FRESHNESS_LIMIT_HOURS };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASIN_PATH = resolve(ROOT, "assets/hydrobasins-de-level8.geojson");
@@ -17,12 +23,10 @@ const REQUEST_DELAY_MS = Number(process.env.HEATLENS_REQUEST_DELAY_MS || 11_000)
 const CONTEXT_PAST_DAYS = 4;
 const DISPLAY_PAST_DAYS = 2;
 const FORECAST_DAYS = 7;
-export const SOURCE_FRESHNESS_LIMIT_HOURS = Object.freeze({
-  radolan: 8,
-  dwdTemperature: 8,
-  ufz: 96,
-  dwdSoil: 96
-});
+const WATCH_BASIN = "2080023460";
+const REFRESH_TIMEOUT_MS = 12 * 60_000;
+const MAX_RETRIES_PER_HOST = 12;
+const MAX_RATE_LIMITS_PER_HOST = 2;
 const ENSEMBLE_FIELDS = [
   "temperature_2m",
   "temperature_2m_spread",
@@ -107,33 +111,107 @@ export function geometryCentroid(geometry) {
   ];
 }
 
-export async function fetchWithRetry(url, attempts = 5) {
-  let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      const response = await fetch(url, {
-        headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(120_000)
-      });
-      if (!response.ok) {
-        const detail = (await response.text()).slice(0, 240);
-        const error = new Error(`${response.status} ${response.statusText}${detail ? `: ${detail}` : ""}`);
-        error.status = response.status;
-        error.retryAfter = Number(response.headers.get("retry-after"));
-        throw error;
-      }
-      return response;
-    } catch (error) {
-      lastError = error;
-      if (attempt < attempts) {
-        const retryAfterMs = finite(error.retryAfter) && error.retryAfter > 0
-          ? error.retryAfter * 1000
-          : error.status === 429 ? 65_000 : 0;
-        const backoffMs = Math.min(60_000, 1500 * 2 ** (attempt - 1));
-        await sleep(Math.max(retryAfterMs, backoffMs));
+function retryAfterMs(value, now) {
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const time = Date.parse(value);
+  return finite(time) ? Math.max(0, time - now) : null;
+}
+
+function requestCode(error) {
+  if (error.name === "TimeoutError") return "REQUEST_TIMEOUT";
+  if (error instanceof SyntaxError) return "INVALID_JSON";
+  return error.cause?.code || error.code || "REQUEST_FAILED";
+}
+
+const TRANSIENT = new Set([
+  "REQUEST_TIMEOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH",
+  "INVALID_JSON", "INCOMPLETE_BATCH"
+]);
+
+// One clock covers all providers, including backoff and the pauses between batches.
+// The two ensemble models share an origin and therefore share its cooldown and quota.
+export function createRefreshClient({ fetchImpl = fetch, now = Date.now, wait = sleep,
+  random = Math.random, onDiagnostic = () => {}, timeoutMs = REFRESH_TIMEOUT_MS } = {}) {
+  const deadline = now() + timeoutMs;
+  const budgets = new Map();
+  function checkTime(delay = 0) {
+    if (now() + delay >= deadline) {
+      throw Object.assign(new Error("Refresh time budget exhausted"), { code: "REFRESH_TIMEOUT" });
+    }
+  }
+  async function pause(delay) {
+    checkTime(delay);
+    if (delay > 0) await wait(delay);
+    checkTime();
+  }
+  async function request(url, { attempts = 5, decode = (response) => response, repair = false, ...details } = {}) {
+    const host = new URL(url).hostname;
+    if (!budgets.has(host)) budgets.set(host, { retries: 0, rateLimits: 0, resumeAt: 0 });
+    const budget = budgets.get(host);
+    for (let attempt = 1; ; attempt++) {
+      const context = { ...details, host, attempt, repair };
+      try {
+        if (budget.rateLimits > MAX_RATE_LIMITS_PER_HOST) {
+          throw Object.assign(new Error("Rate limit budget exhausted"), { code: "RATE_LIMIT_BUDGET" });
+        }
+        if (attempt > 1 || repair) {
+          if (budget.retries >= MAX_RETRIES_PER_HOST) {
+            throw Object.assign(new Error("Retry budget exhausted"), { code: "RETRY_BUDGET" });
+          }
+          budget.retries++;
+        }
+        while (budget.resumeAt > now()) await pause(budget.resumeAt - now());
+        checkTime();
+        onDiagnostic({ type: "request", ...context });
+        const requestStarted = now();
+        const response = await fetchImpl(url, {
+          headers: { "User-Agent": USER_AGENT },
+          signal: AbortSignal.timeout(Math.max(1, Math.min(120_000, deadline - now())))
+        });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw Object.assign(new Error(`HTTP ${response.status} from ${host}`), {
+            code: `HTTP_${response.status}`, status: response.status,
+            retryAfterMs: retryAfterMs(response.headers.get("retry-after"), now())
+          });
+        }
+        const value = await decode(response);
+        checkTime();
+        onDiagnostic({ type: "received", ...context, elapsedMs: now() - requestStarted });
+        return value;
+      } catch (cause) {
+        const code = requestCode(cause);
+        const status = cause.status;
+        const transient = TRANSIENT.has(code) || status === 408 || status === 429 || status >= 500;
+        const delayMs = Math.max(cause.retryAfterMs ?? (status === 429 ? 65_000 : 0),
+          Math.min(60_000, 1500 * 2 ** (attempt - 1))) + Math.floor(random() * 1000);
+        if (status === 429) {
+          budget.rateLimits++;
+          budget.resumeAt = Math.max(budget.resumeAt, now() + delayMs);
+        }
+        const stopReason = !transient ? "permanent" : attempt >= attempts ? "attempts"
+          : budget.rateLimits > MAX_RATE_LIMITS_PER_HOST ? "rate-limit"
+          : budget.retries >= MAX_RETRIES_PER_HOST ? "retries"
+          : now() + delayMs >= deadline ? "deadline" : null;
+        const failure = { ...context, code, status, stopReason, basinId: cause.basinId,
+          field: cause.field, date: cause.date };
+        if (stopReason) {
+          onDiagnostic({ type: "failure", ...failure });
+          // Do not retain response bodies, coordinate lists or signed query strings.
+          throw Object.assign(new Error(`${code} from ${host} after ${attempt} attempt(s) (${stopReason})`), failure);
+        }
+        onDiagnostic({ type: "retry", ...failure, delayMs });
+        await pause(delayMs);
       }
     }
   }
-  throw lastError;
+  return { request, pause, checkTime, onDiagnostic };
+}
+
+export function fetchWithRetry(url, attempts = 5) {
+  return createRefreshClient().request(url, { attempts });
 }
 
 function buildForecastUrl(batch) {
@@ -274,42 +352,184 @@ export function summarizeEnsembleResponse(response, model) {
   });
 }
 
-async function fetchForecastBatch(batch) {
-  const response = await fetchWithRetry(buildForecastUrl(batch));
-  const payload = await response.json();
-  const locations = Array.isArray(payload) ? payload : [payload];
-  if (locations.length !== batch.length) throw new Error(`Expected ${batch.length} locations, received ${locations.length}`);
-  return locations.map((location, index) => ({
-    id: batch[index].id,
-    latitude: round(location.latitude, 4),
-    longitude: round(location.longitude, 4),
-    elevationM: finite(location.elevation) ? round(location.elevation, 0) : null,
-    days: summarizeForecastResponse(location, { trimContextDays: CONTEXT_PAST_DAYS - DISPLAY_PAST_DAYS })
-  }));
+const FORECAST_FIELDS = [
+  "tmaxC", "tminC", "apparentMaxC", "precipitationMm", "precipitation1hMaxMm", "et0Mm",
+  "vpdMaxKpa", "soilMoistureM3M3", "heatPersistenceDays", "dryPersistenceDays", "waterBalance3dMm"
+];
+const ENSEMBLE_REQUIRED = [
+  "ensembleDailyTmaxMeanC", "ensemblePeakHourTemperatureSdC", "ensembleDailyPrecipitationMeanMm",
+  "ensembleMaxHourlyPrecipitationSdMm", "ensembleMemberCount"
+];
+
+function missingValues(day, ensemble) {
+  const fields = ensemble ? ENSEMBLE_REQUIRED : FORECAST_FIELDS;
+  const completeness = ensemble ? "ensembleCompleteness" : "completeness";
+  const missing = fields.filter((field) => !finite(day?.[field]));
+  if (!finite(day?.[completeness]) || day[completeness] < (ensemble ? 75 : 85)) missing.push(completeness);
+  return missing;
 }
 
-async function fetchEnsembleBatch(batch, model) {
-  const response = await fetchWithRetry(buildEnsembleUrl(batch, model));
-  const payload = await response.json();
-  const locations = Array.isArray(payload) ? payload : [payload];
-  if (locations.length !== batch.length) {
-    throw new Error(`Expected ${batch.length} ${model.label} locations, received ${locations.length}`);
+function forecastIssue({ id, days }, dates, ensemble = false) {
+  if (!Array.isArray(days) || days.length !== DISPLAY_PAST_DAYS + FORECAST_DAYS ||
+      (dates && days.map((day) => day.date).join() !== dates.join())) {
+    return Object.assign(new Error(`Date window mismatch for basin ${id}`), {
+      code: "DATE_WINDOW", source: "forecast", basinId: id, missingFields: ["date"]
+    });
   }
-  return locations.map((location, index) => ({
-    id: batch[index].id,
-    days: summarizeEnsembleResponse(location, model)
-  }));
+  for (const day of days.slice(ensemble ? DISPLAY_PAST_DAYS : 0)) {
+    const missingFields = missingValues(day, ensemble);
+    if (!ensemble && day.hourlyIssues) missingFields.push(...day.hourlyIssues);
+    if (!missingFields.length) continue;
+    const label = ensemble ? "ICON ensemble" : "forecast";
+    return Object.assign(new Error(
+      `Incomplete ${label} values for basin ${id} on ${day.date}: ${missingFields.join(", ")}`
+    ), { code: "MISSING_FIELDS", source: ensemble ? "ensembleSeamless" : "forecast",
+      basinId: id, date: day.date, missingFields });
+  }
+  return null;
 }
 
-function mergeEnsembleDays(d2, seamless) {
-  const d2ByDate = new Map((d2 || []).map((day) => [day.date, day]));
-  const seamlessByDate = new Map((seamless || []).map((day) => [day.date, day]));
-  return new Map([...new Set([...d2ByDate.keys(), ...seamlessByDate.keys()])].map((date) => {
-    const d2Day = d2ByDate.get(date);
-    const seamlessDay = seamlessByDate.get(date);
-    const selected = d2Day?.ensembleCompleteness >= 75 ? d2Day : seamlessDay;
-    return [date, selected || null];
-  }));
+function mergeEnsembleDays(basin, d2, seamless) {
+  const days = basin.days.map((day, index) => {
+    if (index < DISPLAY_PAST_DAYS) return day;
+    const nearTerm = d2.days.find((item) => item.date === day.date);
+    const selected = !missingValues(nearTerm, true).length ? nearTerm
+      : seamless.days.find((item) => item.date === day.date);
+    return { ...day, ...selected };
+  });
+  return { ...basin, days };
+}
+
+// The provider's ISO response uses a fixed UTC offset throughout a request.
+// Check every wall-clock slot before reducing to a mean or a maximum. One
+// remaining hour must never imply complete coverage for an entire day.
+function hourlyChecks(item, id, diagnostics) {
+  const issues = new Map();
+  const times = item.hourly.time;
+  const dates = item.daily.time;
+  const units = { temperature_2m_max: "°C", temperature_2m_min: "°C", apparent_temperature_max: "°C",
+    precipitation_sum: "mm", et0_fao_evapotranspiration: "mm", precipitation: "mm",
+    vapour_pressure_deficit: "kPa", ...Object.fromEntries(SOIL_FIELDS.map(key => [key, "m³/m³"])) };
+  for (const [field, expected] of Object.entries(units)) {
+    const table = DAILY_FIELDS.includes(field) ? item.daily_units : item.hourly_units;
+    if (table?.[field] !== expected) {
+      throw Object.assign(new Error("Unexpected weather unit"), { code: "WEATHER_UNIT", basinId: id, field });
+    }
+  }
+  if (times.length !== dates.length * 24 || dates.length !== CONTEXT_PAST_DAYS + FORECAST_DAYS ||
+      dates.some((date, index) => index && Date.parse(date) - Date.parse(dates[index - 1]) !== 86_400_000)) {
+    throw Object.assign(new Error("Incomplete hourly vector"), { code: "INCOMPLETE_BATCH", basinId: id });
+  }
+  for (const [index, time] of times.entries()) {
+    const date = dates[Math.floor(index / 24)];
+    if (time !== date + "T" + String(index % 24).padStart(2, "0") + ":00") {
+      throw Object.assign(new Error("Hourly time alignment"), { code: "INCOMPLETE_BATCH", basinId: id, date });
+    }
+    if (index < (CONTEXT_PAST_DAYS - DISPLAY_PAST_DAYS) * 24) continue;
+    for (const field of HOURLY_FIELDS) {
+      const value = item.hourly[field]?.[index];
+      if (!finite(value)) {
+        if (!issues.has(date)) issues.set(date, new Set());
+        issues.get(date).add(field);
+      } else if (SOIL_FIELDS.includes(field) && Math.abs(value - item.hourly[field][index - 1]) >= 0.1 &&
+          finite(item.hourly[field][index - 1])) {
+        // Model seams can produce a jump. Record the original pair for
+        // diagnosis, without classifying it as a physical impossibility.
+        diagnostics({ type: "soil-jump", source: "forecast", basinId: id, time, field,
+          previous: item.hourly[field][index - 1], value });
+      }
+    }
+  }
+  return issues;
+}
+
+export async function fetchWeatherBatch(batch, client, batchNumber, batchCount, dates) {
+  const details = { batchNumber, batchCount, locationCount: batch.length };
+  client.onDiagnostic({ type: "batch", ...details, firstBasinId: batch[0].id, lastBasinId: batch.at(-1).id });
+
+  async function load(locations, source, model, repair = false) {
+    const url = model ? buildEnsembleUrl(locations, model) : buildForecastUrl(locations);
+    return client.request(url, {
+      source, ...details, locationCount: locations.length, repair, attempts: repair ? 2 : 5,
+      decode: async (response) => {
+        const payload = await response.json();
+        const results = Array.isArray(payload) ? payload : [payload];
+        // An incomplete vector cannot be safely matched to individual basin IDs.
+        if (results.length !== locations.length || results.some((item) => !item ||
+            !Array.isArray(item.daily?.time) || !Array.isArray(item.hourly?.time) ||
+            (!model && (!finite(item.latitude) || !finite(item.longitude))))) {
+          throw Object.assign(new Error("Incomplete location vector"), { code: "INCOMPLETE_BATCH" });
+        }
+        return results.map((item, index) => {
+          const id = locations[index].id;
+          if (item.location_id != null && item.location_id !== index) {
+            throw Object.assign(new Error("Location order mismatch"), { code: "INCOMPLETE_BATCH", basinId: id });
+          }
+          if (model) {
+            const days = summarizeEnsembleResponse(item, model);
+            for (const [i, day] of days.entries()) {
+              const start = i * 24;
+              let complete = 0;
+              for (let hour = 0; hour < 24; hour++) {
+                const index = start + hour;
+                if (item.hourly.time[index] === day.date + "T" + String(hour).padStart(2, "0") + ":00" &&
+                    ENSEMBLE_FIELDS.every(field => finite(item.hourly[field]?.[index]))) complete++;
+              }
+              // A daily spread from just a handful of hours must not satisfy
+              // the existing ensemble coverage rule. D2 can fall back to EPS.
+              day.ensembleCompleteness = Math.min(day.ensembleCompleteness, complete / 24 * 100);
+            }
+            return { id, days };
+          }
+          const issues = hourlyChecks(item, id, client.onDiagnostic);
+          const days = summarizeForecastResponse(item, { trimContextDays: CONTEXT_PAST_DAYS - DISPLAY_PAST_DAYS });
+          for (const day of days) if (issues.has(day.date)) day.hourlyIssues = [...issues.get(day.date)];
+          return {
+            id, latitude: round(item.latitude, 4), longitude: round(item.longitude, 4),
+            elevationM: finite(item.elevation) ? round(item.elevation, 0) : null,
+            days
+          };
+        });
+      }
+    });
+  }
+
+  // Settle all three requests before reporting a failure, so an abandoned branch
+  // cannot keep making requests or update diagnostics after the report is saved.
+  const results = await Promise.allSettled([
+    load(batch, "forecast"), load(batch, "ensembleD2", ENSEMBLE_MODELS.d2),
+    load(batch, "ensembleSeamless", ENSEMBLE_MODELS.seamless)
+  ]);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+  const [forecast, d2, seamless] = results.map((result) => result.value);
+  dates ??= forecast.find((item) => item.days.length === DISPLAY_PAST_DAYS + FORECAST_DAYS)
+    ?.days.map((day) => day.date);
+  const merged = (index) => mergeEnsembleDays(forecast[index], d2[index], seamless[index]);
+
+  // A single incomplete basin gets one narrow repair pass, never a full refresh.
+  // Never reuse a previous publication or replace missing observations with zero.
+  for (const ensemble of [false, true]) {
+    const issueAt = (index) => forecastIssue(ensemble ? merged(index) : forecast[index], dates, ensemble);
+    const indices = [];
+    for (let index = 0; index < batch.length; index++) {
+      const issue = issueAt(index);
+      if (!issue) continue;
+      indices.push(index);
+      client.onDiagnostic({ type: "repair", ...details, ...issue });
+    }
+    if (!indices.length) continue;
+    const destination = ensemble ? seamless : forecast;
+    await client.pause(REQUEST_DELAY_MS);
+    const repaired = await load(indices.map((index) => batch[index]),
+      ensemble ? "ensembleSeamless" : "forecast", ensemble ? ENSEMBLE_MODELS.seamless : null, true);
+    for (const [offset, index] of indices.entries()) {
+      destination[index] = repaired[offset];
+      const issue = issueAt(index);
+      if (issue) throw Object.assign(issue, details);
+    }
+  }
+  return batch.map((_, index) => merged(index));
 }
 
 export function parseDwdWarnings(text) {
@@ -364,22 +584,63 @@ function ageHours(generatedAt, validAt) {
 }
 
 export function sourceFreshnessAt(dataset) {
-  const sourceTimes = {
-    radolan: dataset.observations?.radolan?.periodEnd,
-    dwdTemperature: dataset.observations?.dwdTemperature?.observedAt,
-    ufz: dataset.soilMoisture?.ufz?.validAt,
-    dwdSoil: dataset.soilMoisture?.dwd?.validAt
-  };
-  return Object.fromEntries(Object.entries(sourceTimes).map(([source, validAt]) => {
+  return Object.fromEntries(Object.entries(requiredSourceRecords(dataset)).map(([source, { validAt, status }]) => {
     const sourceAgeHours = ageHours(dataset.generatedAt, validAt);
     return [source, {
       validAt,
       ageHoursAtGeneration: finite(sourceAgeHours) ? round(sourceAgeHours, 1) : null,
       maximumAgeHours: SOURCE_FRESHNESS_LIMIT_HOURS[source],
-      current: finite(sourceAgeHours) && sourceAgeHours >= -2 &&
+      current: status === "available" && finite(sourceAgeHours) && sourceAgeHours >= -2 &&
         sourceAgeHours <= SOURCE_FRESHNESS_LIMIT_HOURS[source]
     }];
   }));
+}
+
+const REQUIRED_CONTEXT = {
+  ufzTopsoilSmi: "ufz",
+  radolanPrecipitation24hMm: "radolan",
+  dwdLatestTemperatureC: "dwdTemperature"
+};
+
+function assertObservedContext(id, context) {
+  const missingFields = Object.keys(REQUIRED_CONTEXT).filter((field) => !finite(context?.[field]));
+  if (!missingFields.length) return;
+  const source = REQUIRED_CONTEXT[missingFields[0]];
+  const code = source !== "dwdTemperature" && context?.[missingFields[0]] === null
+    ? "NO_VALID_GRID_CELL" : "MISSING_FIELDS";
+  throw Object.assign(new Error(
+    `Observed context is incomplete for basin ${id}: ${missingFields.join(", ")}`
+  ), { code, source, basinId: id, missingFields });
+}
+
+function assertFresh(freshness) {
+  for (const [source, status] of Object.entries(freshness)) {
+    if (status.current) continue;
+    throw Object.assign(new Error(
+      `${source} source time ${status.validAt} is outside the ${status.maximumAgeHours}-hour freshness policy`
+    ), { code: "SOURCE_CLOCK", source, validAt: status.validAt });
+  }
+}
+
+const COVERAGE_FIELDS = {
+  radolan: ["radolanPrecipitation24hMm"],
+  ufz: ["ufzTopsoilSmi", "ufzTotalSmi", "ufzPlantAvailableWaterPct"],
+  dwdSoil: ["dwdNfkDominantPct", "dwdNfkGrassPct", "dwdNfkMaizePct", "dwdNfkWinterWheatPct"],
+  dwdTemperature: ["dwdLatestTemperatureC", "dwdStationDistanceKm"]
+};
+
+function assertCoverage(contexts) {
+  for (const [id, context] of contexts) assertObservedContext(id, context);
+  for (const [source, fields] of Object.entries(COVERAGE_FIELDS)) {
+    let count = 0;
+    for (const context of contexts.values()) {
+      if (fields.every((field) => finite(context[field]))) count++;
+    }
+    if (count / contexts.size < 0.9) {
+      throw Object.assign(new Error(`${source} covers only ${count} of ${contexts.size} basins`),
+        { code: "LOW_COVERAGE", source, count, expectedBasinCount: contexts.size });
+    }
+  }
 }
 
 export function validateLiveDataset(dataset, expectedBasinCount = 614) {
@@ -391,82 +652,27 @@ export function validateLiveDataset(dataset, expectedBasinCount = 614) {
   if (!Array.isArray(dataset.basins) || dataset.basins.length !== expectedBasinCount) {
     throw new Error(`Expected ${expectedBasinCount} basins`);
   }
-  const ids = new Set();
-  const sourceCoverage = {
-    radolan: 0,
-    ufz: 0,
-    dwdSoil: 0,
-    dwdTemperature: 0
-  };
+  const contexts = new Map();
   for (const basin of dataset.basins) {
-    if (ids.has(basin.id)) throw new Error(`Duplicate basin ${basin.id}`);
-    ids.add(basin.id);
-    if (!Array.isArray(basin.days) || basin.days.map((day) => day.date).join() !== dates.join()) {
-      throw new Error(`Date window mismatch for basin ${basin.id}`);
-    }
-    // These fields are required by the browser loader for every basin. Reject
-    // an unusable release here instead of publishing a snapshot the UI rejects.
-    if (![basin.context?.ufzTopsoilSmi, basin.context?.radolanPrecipitation24hMm,
-      basin.context?.dwdLatestTemperatureC].every(finite)) {
-      throw new Error(`Observed context is incomplete for basin ${basin.id}`);
-    }
-    if (finite(basin.context?.radolanPrecipitation24hMm)) sourceCoverage.radolan += 1;
-    if ([basin.context?.ufzTopsoilSmi, basin.context?.ufzTotalSmi, basin.context?.ufzPlantAvailableWaterPct].every(finite)) {
-      sourceCoverage.ufz += 1;
-    }
-    if ([basin.context?.dwdNfkDominantPct, basin.context?.dwdNfkGrassPct,
-      basin.context?.dwdNfkMaizePct, basin.context?.dwdNfkWinterWheatPct].every(finite)) {
-      sourceCoverage.dwdSoil += 1;
-    }
-    if (finite(basin.context?.dwdLatestTemperatureC) && finite(basin.context?.dwdStationDistanceKm)) {
-      sourceCoverage.dwdTemperature += 1;
-    }
-    for (let index = 0; index < basin.days.length; index += 1) {
-      const day = basin.days[index];
-      const values = [
-        day.tmaxC, day.tminC, day.apparentMaxC, day.precipitationMm, day.precipitation1hMaxMm, day.et0Mm,
-        day.vpdMaxKpa, day.soilMoistureM3M3, day.heatPersistenceDays,
-        day.dryPersistenceDays, day.waterBalance3dMm, day.completeness
-      ];
-      if (!values.every(finite) || day.completeness < 85) {
-        throw new Error(`Incomplete forecast values for basin ${basin.id} on ${day.date}`);
-      }
-      if (index >= DISPLAY_PAST_DAYS) {
-        const ensembleValues = [
-          day.ensembleDailyTmaxMeanC,
-          day.ensemblePeakHourTemperatureSdC,
-          day.ensembleDailyPrecipitationMeanMm,
-          day.ensembleMaxHourlyPrecipitationSdMm,
-          day.ensembleMemberCount
-        ];
-        if (!ensembleValues.every(finite) || day.ensembleCompleteness < 75) {
-          throw new Error(`Incomplete ICON ensemble values for basin ${basin.id} on ${day.date}`);
-        }
-      }
-    }
+    if (contexts.has(basin.id)) throw new Error(`Duplicate basin ${basin.id}`);
+    contexts.set(basin.id, basin.context);
+    const issue = forecastIssue(basin, dates) || forecastIssue(basin, dates, true);
+    if (issue) throw issue;
   }
-  for (const [source, count] of Object.entries(sourceCoverage)) {
-    if (count / expectedBasinCount < 0.9) {
-      throw new Error(`${source} covers only ${count} of ${expectedBasinCount} basins`);
-    }
-  }
+  assertCoverage(contexts);
   const freshness = sourceFreshnessAt(dataset);
-  for (const [source, status] of Object.entries(freshness)) {
-    if (!status.current) {
-      throw new Error(`${source} source time is outside the ${status.maximumAgeHours}-hour freshness policy`);
-    }
-  }
+  assertFresh(freshness);
   dataset.sourceFreshness = {
-    policyVersion: "2026-07",
+    policyVersion: SOURCE_POLICY_VERSION,
     sources: freshness
   };
   return dataset;
 }
 
-async function fetchDwdWarnings() {
+async function fetchDwdWarnings(client) {
   try {
-    const response = await fetchWithRetry(DWD_WARNINGS_URL);
-    return parseDwdWarnings(await response.text());
+    return await client.request(DWD_WARNINGS_URL, { source: "warnings", attempts: 2,
+      decode: async (response) => parseDwdWarnings(await response.text()) });
   } catch (error) {
     return {
       status: "unavailable",
@@ -503,7 +709,25 @@ export function datedUfzValues(values, componentDates, date) {
   };
 }
 
-export async function buildLiveDataset({ onSource = () => {} } = {}) {
+function gridSource(url) {
+  const component = Object.keys(GRID_SOURCE_URLS).find((key) => GRID_SOURCE_URLS[key] === String(url)) ||
+    new URL(url).searchParams.get("coverageId");
+  return { component, source: component?.startsWith("ufz") ? "ufz" : component === "radolan" ? "radolan" : "dwdSoil" };
+}
+
+// Read the entire file inside the retry boundary. The adapters use these two
+// readers and can consume the same buffer without a second copy of large grids.
+async function readFileResponse(response) {
+  const bytes = await response.arrayBuffer();
+  return { arrayBuffer: () => bytes, text: () => new TextDecoder().decode(bytes) };
+}
+
+export async function buildLiveDataset({ onSource = () => {}, onDiagnostic = () => {},
+  client = createRefreshClient({ onDiagnostic }),
+  loadGrids = fetchGridContexts, loadStations = fetchDwdTemperatureContext } = {}) {
+  if (!Number.isInteger(BATCH_SIZE) || BATCH_SIZE <= 0 || !finite(REQUEST_DELAY_MS) || REQUEST_DELAY_MS < 0) {
+    throw new Error("Invalid forecast batch size or request delay");
+  }
   const collection = JSON.parse(await readFile(BASIN_PATH, "utf8"));
   const basinLocations = collection.features.map((feature) => {
     const [longitude, latitude] = geometryCentroid(feature.geometry);
@@ -520,21 +744,24 @@ export async function buildLiveDataset({ onSource = () => {} } = {}) {
   };
   const tagged = (name, promise) => promise.catch((error) => {
     error.source ||= name;
-    onSource(name, { status: "unavailable", validAt: null,
-      maximumAgeHours: SOURCE_FRESHNESS_LIMIT_HOURS[name] ?? 8 });
+    onSource(error.source, { status: "unavailable", validAt: null,
+      maximumAgeHours: SOURCE_FRESHNESS_LIMIT_HOURS[error.source] ?? null });
     throw error;
   });
   // Verify independent source context before spending the forecast API quota.
   const contextResults = await Promise.allSettled([
-    tagged("grids", fetchGridContexts(basinLocations, fetchWithRetry).then((grids) => {
+    tagged("grids", loadGrids(basinLocations, (url) =>
+      client.request(url, { ...gridSource(url), decode: readFileResponse }), client).then((grids) => {
       recordSource("ufz", grids.ufz, grids.ufz.validAt);
       recordSource("dwdSoil", grids.dwdSoil, grids.dwdSoil.validAt);
       recordSource("radolan", grids.radolan, grids.radolan.periodEnd);
       return grids;
     })),
-    tagged("dwdTemperature", fetchDwdTemperatureContext(basinLocations, fetchWithRetry)
+    tagged("dwdTemperature", loadStations(basinLocations, (url, attempts) =>
+      client.request(url, { source: "dwdTemperature", attempts, decode: readFileResponse,
+        component: new URL(url).pathname.split("/").at(-1) || "poiIndex" }))
       .then((value) => recordSource("dwdTemperature", value, value.observedAt))),
-    fetchDwdWarnings().then((value) => recordSource("warnings", value, value.issuedAt))
+    fetchDwdWarnings(client).then((value) => recordSource("warnings", value, value.issuedAt))
   ]);
   const failedContext = contextResults.find(result => result.status === "rejected");
   if (failedContext) throw failedContext.reason;
@@ -544,52 +771,40 @@ export async function buildLiveDataset({ onSource = () => {} } = {}) {
     observations: { radolan: gridContexts.radolan, dwdTemperature: temperatureContext },
     soilMoisture: { ufz: gridContexts.ufz, dwd: gridContexts.dwdSoil }
   });
-  for (const [source, status] of Object.entries(contextFreshness)) {
-    if (!status.current) {
-      const error = new Error(`${source} source time ${status.validAt} is outside the ${status.maximumAgeHours}-hour freshness policy`);
-      error.source = source;
-      throw error;
-    }
+  const contexts = new Map(basinLocations.map(({ id }) => [id, {
+    ...gridContexts.ufz.basins.get(id), ...gridContexts.dwdSoil.basins.get(id),
+    ...gridContexts.radolan.basins.get(id), ...temperatureContext.basins.get(id)
+  }]));
+  const watched = contexts.get(WATCH_BASIN);
+  if (watched) {
+    client.onDiagnostic({ type: "context", basinId: WATCH_BASIN,
+      ufzTopsoilSmi: watched.ufzTopsoilSmi ?? null, ufzCellDistanceKm: watched.ufzCellDistanceKm ?? null,
+      radolanPrecipitation24hMm: watched.radolanPrecipitation24hMm ?? null,
+      stationId: watched.dwdStationId ?? null, observedAt: watched.dwdObservedAt ?? null,
+      dwdLatestTemperatureC: watched.dwdLatestTemperatureC ?? null });
   }
-  const forecastResults = [];
-  const d2Results = [];
-  const seamlessResults = [];
+  assertFresh(contextFreshness);
+  assertCoverage(contexts);
+  const basins = [];
+  let dates;
   for (let index = 0; index < batches.length; index += 1) {
-    const [forecast, d2, seamless] = await Promise.all([
-      tagged("forecast", fetchForecastBatch(batches[index])),
-      tagged("ensembleD2", fetchEnsembleBatch(batches[index], ENSEMBLE_MODELS.d2)),
-      tagged("ensembleSeamless", fetchEnsembleBatch(batches[index], ENSEMBLE_MODELS.seamless))
-    ]);
-    forecastResults.push(forecast);
-    d2Results.push(d2);
-    seamlessResults.push(seamless);
-    if (index < batches.length - 1) await sleep(REQUEST_DELAY_MS);
+    const batch = await fetchWeatherBatch(batches[index], client, index + 1, batches.length, dates);
+    dates ??= batch[0].days.map((day) => day.date);
+    basins.push(...batch);
+    client.onDiagnostic({ type: "batch-complete", batchNumber: index + 1, batchCount: batches.length });
+    if (index < batches.length - 1) await client.pause(REQUEST_DELAY_MS);
   }
-  const basins = forecastResults.flat();
-  const d2ById = new Map(d2Results.flat().map((basin) => [basin.id, basin.days]));
-  const seamlessById = new Map(seamlessResults.flat().map((basin) => [basin.id, basin.days]));
   const dwdSoilValidDate = gridContexts.dwdSoil.validAt.slice(0, 10);
-  const dates = basins[0]?.days.map((day) => day.date) || [];
-  if (basins.length !== basinLocations.length || !dates.length) throw new Error("Incomplete forecast dataset");
-  if (basins.some((basin) => basin.days.map((day) => day.date).join() !== dates.join())) {
-    throw new Error("Forecast date windows differ between basins");
-  }
+  if (basins.length !== basinLocations.length || !dates?.length) throw new Error("Incomplete forecast dataset");
   const contextualBasins = basins.map((basin) => {
     const ufz = gridContexts.ufz.basins.get(basin.id) || {};
     const dwdSoil = gridContexts.dwdSoil.basins.get(basin.id) || {};
     const radolan = gridContexts.radolan.basins.get(basin.id) || {};
     const temperature = temperatureContext.basins.get(basin.id) || {};
-    const ensembleByDate = mergeEnsembleDays(d2ById.get(basin.id), seamlessById.get(basin.id));
     return {
       ...basin,
-      context: {
-        ...ufz,
-        ...dwdSoil,
-        ...radolan,
-        ...temperature
-      },
+      context: contexts.get(basin.id),
       days: basin.days.map((day) => {
-        const ensemble = ensembleByDate.get(day.date);
         const useDwdSoilBaseline = day.date >= dwdSoilValidDate;
         const useLatestObservations = day.date >= temperature.dwdCurrentDayDate;
         const observedTmaxC = day.date === temperature.dwdPreviousDayDate
@@ -609,13 +824,13 @@ export async function buildLiveDataset({ onSource = () => {} } = {}) {
           dwdSoilCellDistanceKm: useDwdSoilBaseline ? dwdSoil.dwdSoilCellDistanceKm : null,
           radolanPrecipitation24hMm: useLatestObservations ? radolan.radolanPrecipitation24hMm : null,
           dwdLatestTemperatureC: useLatestObservations ? temperature.dwdLatestTemperatureC : null,
-          ensembleModel: ensemble?.ensembleModel || null,
-          ensembleMemberCount: ensemble?.ensembleMemberCount ?? null,
-          ensembleDailyTmaxMeanC: ensemble?.ensembleDailyTmaxMeanC ?? null,
-          ensemblePeakHourTemperatureSdC: ensemble?.ensemblePeakHourTemperatureSdC ?? null,
-          ensembleDailyPrecipitationMeanMm: ensemble?.ensembleDailyPrecipitationMeanMm ?? null,
-          ensembleMaxHourlyPrecipitationSdMm: ensemble?.ensembleMaxHourlyPrecipitationSdMm ?? null,
-          ensembleCompleteness: ensemble?.ensembleCompleteness ?? null,
+          ensembleModel: day.ensembleModel ?? null,
+          ensembleMemberCount: day.ensembleMemberCount ?? null,
+          ensembleDailyTmaxMeanC: day.ensembleDailyTmaxMeanC ?? null,
+          ensemblePeakHourTemperatureSdC: day.ensemblePeakHourTemperatureSdC ?? null,
+          ensembleDailyPrecipitationMeanMm: day.ensembleDailyPrecipitationMeanMm ?? null,
+          ensembleMaxHourlyPrecipitationSdMm: day.ensembleMaxHourlyPrecipitationSdMm ?? null,
+          ensembleCompleteness: day.ensembleCompleteness ?? null,
           dwdObservedTmaxC: observedTmaxC,
           dwdObservationKind: day.date === temperature.dwdPreviousDayDate
             ? "complete-day"
@@ -624,6 +839,7 @@ export async function buildLiveDataset({ onSource = () => {} } = {}) {
       })
     };
   });
+  client.checkTime();
   return validateLiveDataset({
     schema: "heatlens-live/v3",
     generatedAt: new Date().toISOString(),
@@ -701,16 +917,60 @@ export async function buildLiveDataset({ onSource = () => {} } = {}) {
 }
 
 export async function runRefresh({ buildDataset = buildLiveDataset, outputPath = OUTPUT_PATH,
-  reportPath = REPORT_PATH, now = () => new Date() } = {}) {
+  reportPath = REPORT_PATH, now = () => new Date(), log = () => {} } = {}) {
   const report = { schema: "heatlens-refresh-status/v1", startedAt: now().toISOString(),
-    finishedAt: null, status: "running", generatedAt: null, forecastDates: [], sources: {}, error: null };
+    finishedAt: null, status: "running", generatedAt: null, forecastDates: [], sources: {},
+    runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    targetDate: berlinDate(now()), acquisition: {}, diagnostics: [], error: null };
   await mkdir(dirname(reportPath), { recursive: true });
-  const saveReport = () => writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  await saveReport();
+  // Synchronous, small, atomic checkpoints also survive a runner cancellation
+  // in the middle of native grid processing. Never log the full request URL.
+  function checkpoint() {
+    report.updatedAt = now().toISOString();
+    writeFileSync(reportPath + ".tmp", JSON.stringify(report, null, 2) + "\n");
+    renameSync(reportPath + ".tmp", reportPath);
+    log(JSON.stringify({ at: report.updatedAt, status: report.status, last: report.lastEvent }));
+  }
+  checkpoint();
+  const heartbeat = setInterval(checkpoint, 30_000);
+  heartbeat.unref();
   try {
-    const dataset = await buildDataset({ onSource: (source, status) => { report.sources[source] = status; } });
+    const dataset = await buildDataset({
+      onSource: (source, status) => {
+        report.sources[source] = status;
+        report.lastEvent = { type: "source", source, ...status };
+        checkpoint();
+      },
+      onDiagnostic: (event) => {
+        if (event.type === "soil-jump") {
+          report.soilJumpCount = (report.soilJumpCount ?? 0) + 1;
+          if (report.soilJumpCount > 25) return;
+        }
+        report.lastEvent = { at: now().toISOString(), ...event };
+        if (event.type === "request") {
+          const stats = report.acquisition[event.source] ??= { requests: 0, locations: 0, retries: 0, rateLimits: 0 };
+          stats.requests++;
+          stats.locations += event.locationCount ?? 0;
+          if (event.attempt > 1 || event.repair) stats.retries++;
+          if (event.source !== "dwdTemperature") checkpoint();
+          return;
+        }
+        if (event.type === "received" && event.source === "dwdTemperature") return;
+        if (event.status === 429 && report.acquisition[event.source]) report.acquisition[event.source].rateLimits++;
+        if (report.diagnostics.length < 500) report.diagnostics.push(report.lastEvent);
+        if (!["repair", "soil-jump"].includes(event.type)) checkpoint();
+      }
+    });
     report.generatedAt = dataset.generatedAt;
     report.forecastDates = dataset.forecast.dates;
+    if (crossedMidnight(Date.parse(report.startedAt), now().getTime())) {
+      throw Object.assign(new Error("Collection crossed Berlin midnight"), { code: "BERLIN_ROLLOVER" });
+    }
+    // The saved-snapshot CLI imports this module for validateLiveDataset.
+    // Load the refresh-only publication check after acquisition, outside that import chain.
+    const { validateCandidate } = await import("./validate-candidate.mjs");
+    await validateCandidate(dataset, { now: now().getTime(),
+      reportPath: resolve(dirname(reportPath), "candidate-quality.json") });
     // The published snapshot is replaced only after every required validation succeeds.
     await mkdir(dirname(outputPath), { recursive: true });
     const temporaryPath = `${outputPath}.tmp`;
@@ -719,10 +979,16 @@ export async function runRefresh({ buildDataset = buildLiveDataset, outputPath =
     report.status = "success";
     return dataset;
   } catch (error) {
+    if (["DATE_WINDOW", "BERLIN_ROLLOVER"].includes(error.code) &&
+        crossedMidnight(Date.parse(report.startedAt), now().getTime())) {
+      error.code = "BERLIN_ROLLOVER";
+      error.startedAt = report.startedAt;
+    }
     report.status = "failed";
-    report.error = { message: error.message, source: error.source || null };
+    report.error = { ...error, message: error.message, source: error.source || null };
     throw error;
   } finally {
+    clearInterval(heartbeat);
     report.finishedAt = now().toISOString();
     for (const source of Object.values(report.sources)) {
       const age = (Date.parse(report.finishedAt) - Date.parse(source.validAt)) / 3_600_000;
@@ -731,18 +997,19 @@ export async function runRefresh({ buildDataset = buildLiveDataset, outputPath =
         source.status = "stale";
       }
     }
-    await saveReport();
+    checkpoint();
   }
 }
 
 async function main() {
-  const dataset = await runRefresh();
+  const dataset = await runRefresh({ log: console.log });
   console.log(`Wrote ${dataset.basins.length} basins x ${dataset.forecast.dates.length} days; generated ${dataset.generatedAt}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main().catch((error) => {
-    console.error(error);
+  main().catch(async (error) => {
+    if (error.code === "BERLIN_ROLLOVER" && await requestRecovery(Date.parse(error.startedAt), Date.now())) return;
+    console.error(error.message);
     process.exitCode = 1;
   });
 }

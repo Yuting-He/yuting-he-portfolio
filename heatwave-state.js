@@ -1,3 +1,4 @@
+import { berlinDate, SOURCE_FRESHNESS_LIMIT_HOURS } from "./heatwave-freshness.js";
 import {
   AUDIENCES,
   FARM_GOALS,
@@ -115,17 +116,19 @@ export function resolveForecastDate(requestedDate, dates, fallbackDate = dates?.
 
 export function runtimeSourceFreshness(sourceFreshness, now = Date.now()) {
   const sources = sourceFreshness?.sources || {};
-  const statuses = Object.fromEntries(["radolan", "dwdTemperature", "ufz", "dwdSoil"].map((source) => {
+  const statuses = Object.fromEntries(Object.entries(SOURCE_FRESHNESS_LIMIT_HOURS).map(([source, maximumAgeHours]) => {
     const policy = sources[source];
     const ageHours = (now - Date.parse(policy?.validAt)) / 3_600_000;
     const current = Number.isFinite(ageHours) &&
-      Number.isFinite(policy?.maximumAgeHours) &&
+      policy?.maximumAgeHours === maximumAgeHours &&
       ageHours >= -2 &&
-      ageHours <= policy.maximumAgeHours;
+      ageHours <= maximumAgeHours;
     return [source, {
       ageHours: Number.isFinite(ageHours) ? ageHours : null,
+      expiresAt: Number.isFinite(ageHours)
+        ? new Date(Date.parse(policy.validAt) + maximumAgeHours * 3_600_000).toISOString() : null,
       current,
-      maximumAgeHours: policy?.maximumAgeHours ?? null,
+      maximumAgeHours,
       validAt: policy?.validAt ?? null
     }];
   }));
@@ -138,23 +141,12 @@ export function runtimeSourceFreshness(sourceFreshness, now = Date.now()) {
   };
 }
 
-function berlinIsoDate(timestamp) {
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Europe/Berlin",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(new Date(timestamp));
-  const value = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${value.year}-${value.month}-${value.day}`;
-}
-
 export function warningAppliesToDate(warning, date) {
   if (!isIsoDate(date) || !Number.isFinite(Date.parse(warning?.start)) || !Number.isFinite(Date.parse(warning?.end))) {
     return false;
   }
   const inclusiveEnd = new Date(Date.parse(warning.end) - 1).toISOString();
-  return berlinIsoDate(warning.start) <= date && berlinIsoDate(inclusiveEnd) >= date;
+  return berlinDate(warning.start) <= date && berlinDate(inclusiveEnd) >= date;
 }
 
 export function isRetrospectiveDate(selectedDate, currentModelDate) {

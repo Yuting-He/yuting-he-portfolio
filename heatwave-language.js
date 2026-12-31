@@ -139,6 +139,7 @@ function reviewRainExplanation(metrics) {
 export function plainConfidenceLabel(metrics, { stale = false, isRetrospective = false } = {}) {
   if (isRetrospective) return "Past-date view - for review only";
   if (stale) return "Out-of-date data - actions paused";
+  if (metrics.quarantine?.length) return "Partial coverage";
   const confidence = evidenceConfidence(metrics);
   if (confidence.score >= 78) return "Good basis for planning";
   if (confidence.score >= 58) return "Useful, with some uncertainty";
@@ -149,6 +150,7 @@ function confidenceExplanation(metrics, stale) {
   if (stale) {
     return "One or more data updates are too old for current action advice. Use current official and local information instead.";
   }
+  if (metrics.quarantine?.length) return "Only part of this area has usable inputs. Check conditions at your location.";
   const confidence = evidenceConfidence(metrics);
   if (confidence.score >= 78) {
     return "The main inputs are complete and the different forecast versions are reasonably consistent. Conditions can still vary within the selected area.";

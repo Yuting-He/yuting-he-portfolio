@@ -1,4 +1,16 @@
-export const MODEL_VERSION = "0.8.0-guided-personalisation";
+export const MODEL_VERSION = "0.8.1-local-coverage";
+
+// Keep the input unchanged. At most 1% of the 614-basin catalogue can be
+// isolated in a snapshot. Impossible values still block the whole candidate.
+export const MAX_ISOLATED_BASINS = 6;
+export const SOIL_MOISTURE_LIMIT = 0.8;
+
+export function soilMoistureExclusion(basinId, day) {
+  const value = day?.soilMoistureM3M3;
+  if (!Number.isFinite(value) || value <= SOIL_MOISTURE_LIMIT || value > 1) return null;
+  return { code: "SOIL_MOISTURE_RANGE", source: "forecast", basinId: String(basinId), date: day.date,
+    field: "soilMoistureM3M3", value, unit: "m³/m³", expected: { min: 0, max: SOIL_MOISTURE_LIMIT } };
+}
 export const RECOMMENDATION_POLICY_VERSION = "0.8.0";
 
 export const AUDIENCES = {
@@ -207,6 +219,11 @@ export function buildLiveBasinPrediction(basin, day) {
     throw new TypeError("Live basin prediction requires a basin id, ISO date, and finite source values");
   }
 
+  const area = Math.max(Number(basin.properties?.SUB_AREA) || Number(basin.area) || 1, 0.001);
+  if (day.soilMoistureM3M3 < 0 || day.soilMoistureM3M3 > 1) throw new RangeError("Invalid soil moisture fraction");
+  const exclusion = soilMoistureExclusion(id, day);
+  if (exclusion) return { id, date: day.date, area, exclusion };
+
   const heatScore = clamp(
     0.34 * normalized(day.tmaxC, 25, 40) +
     0.30 * normalized(day.apparentMaxC, 26, 42) +
@@ -237,7 +254,7 @@ export function buildLiveBasinPrediction(basin, day) {
   return {
     id,
     date: day.date,
-    area: Math.max(Number(basin.properties?.SUB_AREA) || Number(basin.area) || 1, 0.001),
+    area,
     tmaxC: round(day.tmaxC, 1),
     tminC: round(day.tminC, 1),
     apparentMaxC: round(day.apparentMaxC, 1),
@@ -249,7 +266,7 @@ export function buildLiveBasinPrediction(basin, day) {
     waterBalance3dMm: round(day.waterBalance3dMm, 1),
     heatPersistenceDays: round(day.heatPersistenceDays),
     dryPersistenceDays: round(day.dryPersistenceDays),
-    completeness: round(day.completeness),
+    completeness: day.completeness,
     heatScore: round(heatScore),
     dryStressScore: round(dryStressScore),
     wetStressScore: round(wetStressScore),
@@ -277,15 +294,75 @@ function weightedAverageOptional(predictions, key) {
   return available.reduce((sum, prediction) => sum + prediction[key] * prediction.area, 0) / totalWeight;
 }
 
-function weightedCoverage(predictions, key) {
-  const totalWeight = predictions.reduce((sum, prediction) => sum + prediction.area, 0) || 1;
+function weightedCoverage(predictions, key, targetAreaKm2) {
+  const totalWeight = targetAreaKm2 ?? predictions.reduce((sum, prediction) => sum + prediction.area, 0);
   const availableWeight = predictions
     .filter((prediction) => Number.isFinite(prediction[key]))
     .reduce((sum, prediction) => sum + prediction.area, 0);
-  return availableWeight / totalWeight * 100;
+  return clamp(availableWeight / totalWeight * 100, 0, 100);
+}
+
+// Both the overview builder and the interactive map use the entire requested
+// geography as denominator, including districts with no valid inputs left.
+export function aggregateRegion(predictions, records, options, basinId = null) {
+  const valid = [];
+  const excluded = new Map();
+  const districts = new Map();
+  let usableArea = 0;
+  const include = (id, area) => {
+    const prediction = predictions.get(String(id));
+    if (!prediction) throw new Error(`Missing basin prediction ${id}`);
+    if (!Number.isFinite(area) || area <= 0) throw new RangeError("Invalid overlap area");
+    if (prediction.exclusion) {
+      excluded.set(prediction.id, prediction.exclusion);
+    } else {
+      valid.push({ ...prediction, area });
+      usableArea += area;
+    }
+  };
+  if (basinId !== null) {
+    const area = predictions.get(String(basinId))?.area;
+    include(basinId, area);
+    districts.set(basinId, area);
+  } else {
+    for (const row of records) {
+      if (!Number.isFinite(row.district_area_km2) || row.district_area_km2 <= 0 ||
+          districts.has(row.NUTS_ID) && districts.get(row.NUTS_ID) !== row.district_area_km2) {
+        throw new RangeError("Invalid target district area");
+      }
+      districts.set(row.NUTS_ID, row.district_area_km2);
+      include(row.HYBAS_ID, row.overlap_km2);
+    }
+  }
+  const targetAreaKm2 = [...districts.values()].reduce((sum, area) => sum + area, 0);
+  if (!targetAreaKm2) throw new Error("Missing regional coverage weights");
+  // The crosswalk stores each area to four decimal places in km².
+  if (basinId === null && usableArea - targetAreaKm2 > (records.length + districts.size) * 0.00005) {
+    throw new RangeError("Overlaps exceed target area");
+  }
+  const coverage = clamp(usableArea / targetAreaKm2 * 100, 0, 100);
+  const metrics = valid.length ? aggregatePredictions(valid, { ...options, targetAreaKm2 })
+    : { basinCount: 0, coverageAreaKm2: 0, completeness: 0, dwdNfkCoveragePct: 0, dwdNfkPct: null };
+  if (excluded.size) {
+    metrics.quarantine = [...excluded.values()];
+    metrics.targetAreaKm2 = targetAreaKm2;
+    metrics.effectiveCoveragePct = coverage;
+  }
+  metrics.spatialCoverage = displayCoverage(coverage, 50);
+  metrics.available = coverage >= 50 && weightedAverage(valid, "completeness") >= 85;
+  if (!metrics.available) {
+    for (const key of ["impactScore", "heatScore", "dryStressScore", "wetStressScore"]) metrics[key] = null;
+  }
+  return metrics;
+}
+
+// A value just below a threshold must never round up to a passing percentage.
+function displayCoverage(value, threshold) {
+  return value < threshold && round(value) === threshold ? Math.floor(value * 100) / 100 : round(value);
 }
 
 export function aggregatePredictions(predictions, {
+  targetAreaKm2,
   audience = "residents",
   exposure = 50,
   cropSensitivity = 55,
@@ -409,8 +486,9 @@ export function aggregatePredictions(predictions, {
   metrics.waterProfileLabel = waterProfile.waterProfileLabel;
   metrics.waterProfileExact = audience === "gardeners" ? false : waterProfile.exactWaterProfile;
   const selectedDwdNfkField = `${waterProfile.fieldPrefix}${rootDepthCm}Pct`;
-  metrics.dwdNfkCoveragePct = round(weightedCoverage(predictions, selectedDwdNfkField));
-  metrics.dwdNfkPct = metrics.dwdNfkCoveragePct >= 85 ? metrics[selectedDwdNfkField] : null;
+  const nfkCoverage = weightedCoverage(predictions, selectedDwdNfkField, targetAreaKm2);
+  metrics.dwdNfkCoveragePct = displayCoverage(nfkCoverage, 85);
+  metrics.dwdNfkPct = nfkCoverage >= 85 ? metrics[selectedDwdNfkField] : null;
   metrics.ensembleModel = predictions.find((prediction) => prediction.ensembleModel)?.ensembleModel || null;
   metrics.dwdObservationKind = observedPairs.length && observedPairs.every(
     (prediction) => prediction.dwdObservationKind === "complete-day"
@@ -476,6 +554,10 @@ export function fillColor(score) {
 }
 
 export function evidenceConfidence(metrics) {
+  if (metrics.quarantine?.length) {
+    return { label: "Partial coverage", className: "partial", score: null,
+      reason: "Suspect basin observations excluded from the selected date" };
+  }
   let score = 0.55 * clamp(metrics.completeness ?? 0, 0, 100) +
     0.25 * clamp(metrics.spatialCoverage ?? 100, 0, 100) +
     20;

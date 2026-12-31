@@ -379,7 +379,7 @@ function dwdCoverageUrl(coverageName, validAt) {
   return url;
 }
 
-export async function fetchGridContexts(locations, fetchWithRetry) {
+export async function fetchGridContexts(locations, fetchWithRetry, client) {
   await h5wasm.ready;
   const directory = await mkdtemp(join(tmpdir(), "heatlens-grids-"));
   try {
@@ -408,10 +408,23 @@ export async function fetchGridContexts(locations, fetchWithRetry) {
     const failure = downloads.find(result => result.status === "rejected");
     if (failure) throw failure.reason;
 
+    const decode = (source, read) => {
+      const start = Date.now();
+      try {
+        client?.checkTime();
+        client?.onDiagnostic({ type: "decode", source });
+        const data = read();
+        client?.checkTime();
+        client?.onDiagnostic({ type: "decoded", source, elapsedMs: Date.now() - start });
+        return data;
+      } catch (error) {
+        throw Object.assign(error, { source, component: "decode" });
+      }
+    };
     return {
-      ufz: readUfzContextFromFiles(ufzPaths, locations),
-      dwdSoil: readDwdSoilContextFromFiles(dwdPaths, locations, dwdValidAt),
-      radolan: readRadolanContextFromFile(radolanPath, locations)
+      ufz: decode("ufz", () => readUfzContextFromFiles(ufzPaths, locations)),
+      dwdSoil: decode("dwdSoil", () => readDwdSoilContextFromFiles(dwdPaths, locations, dwdValidAt)),
+      radolan: decode("radolan", () => readRadolanContextFromFile(radolanPath, locations))
     };
   } finally {
     await rm(directory, { recursive: true, force: true });

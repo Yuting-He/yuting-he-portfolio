@@ -72,7 +72,10 @@
       <section class="workbench" id="application" data-view="results" aria-labelledby="demo-title">
         <div class="scenario-banner" role="note">
           <span class="scenario-badge" id="live-status-badge" data-i18n="loadingModelFeed">Loading model feed</span>
-          <p id="live-status-text" data-i18n="loadingModelText">Loading the latest validated DWD ICON model snapshot.</p>
+          <div class="status-messages">
+            <p id="live-status-text" data-i18n="loadingModelText">Loading the latest validated DWD ICON model snapshot.</p>
+            <p id="warning-feed-note" hidden></p>
+          </div>
           <a href="https://www.dwd.de/EN/weather/warnings/warnings_node.html" target="_blank" rel="noopener noreferrer" data-warning-link data-i18n="checkOfficialWarnings">Check official weather warnings</a>
         </div>
         <details class="workspace-filters" id="workspace-filters" open>
@@ -215,10 +218,14 @@
         <div class="workspace-context-row">
           <nav id="scope-breadcrumbs" class="scope-breadcrumbs" aria-label="Region path" data-i18n-aria-label="regionPath"></nav>
           <div class="snapshot-update-controls">
-            <span id="snapshot-update-status" role="status" data-state="idle" data-i18n="snapshotUpdateHint">Updates are checked when you return to this page.</span>
-            <button id="snapshot-update-check" class="utility-button" type="button" data-i18n="checkUpdates">Check updates</button>
+            <span id="snapshot-update-status" role="status" data-state="idle" data-i18n="snapshotUpdateHint">Checks for published data only. It does not start a refresh.</span>
+            <button id="snapshot-update-check" class="utility-button" type="button" aria-describedby="snapshot-update-status" data-i18n="checkUpdates">Check updates</button>
             <button id="snapshot-update-apply" class="utility-button is-primary" type="button" hidden data-i18n="applyUpdate">Load new data</button>
           </div>
+        </div>
+        <div class="workspace-feedback">
+          <p id="view-feedback" class="view-feedback" role="status" aria-live="polite"></p>
+          <button class="retry-button" id="retry-load" type="button" hidden data-i18n="retryMap">Retry loading data</button>
         </div>
         <div class="workspace-tabs" role="tablist" aria-label="Workspace view" data-i18n-aria-label="workspaceView">
           <button id="results-tab" type="button" role="tab" aria-controls="results-view" aria-selected="true" tabindex="0" data-i18n="resultsView">Results</button>
@@ -277,6 +284,7 @@
               <span id="risk-level" class="risk-level" data-i18n="loading">Loading</span>
             </div>
             <p id="region-summary" class="region-summary"></p>
+            <p id="quality-note" class="quality-note" role="status" hidden></p>
             <p id="personalisation-summary" class="personalisation-summary" role="status" aria-live="polite" hidden></p>
             <div class="action-block">
               <div class="action-heading">
@@ -291,8 +299,6 @@
                 <button class="utility-button" id="share-view" type="button" data-i18n="copyView">Copy view link</button>
                 <button class="utility-button" id="export-view" type="button" data-i18n="exportJson">Export JSON</button>
             </div>
-            <button class="retry-button" id="retry-load" type="button" hidden data-i18n="retryMap">Retry loading data</button>
-            <p id="view-feedback" class="view-feedback" role="status" aria-live="polite"></p>
 
             <details class="evidence-disclosure" id="evidence-details">
               <summary data-i18n="whyThisResult">Why this result?</summary>

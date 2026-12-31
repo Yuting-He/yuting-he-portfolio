@@ -128,6 +128,7 @@ function reviewRain(metrics) {
 
 function confidenceExplanation(metrics, stale) {
   if (stale) return "Mindestens eine Datenquelle ist für aktuelle Handlungshinweise zu alt. Stattdessen aktuelle amtliche und lokale Informationen verwenden.";
+  if (metrics.quarantine?.length) return "Nur für einen Teil der Fläche liegen verwertbare Daten vor. Bedingungen vor Ort prüfen.";
   const confidence = evidenceConfidence(metrics);
   if (confidence.score >= 78) return "Die wichtigsten Eingangsdaten sind vollständig und die Prognosevarianten stimmen ausreichend überein. Innerhalb der ausgewählten Fläche sind dennoch lokale Unterschiede möglich.";
   if (confidence.score >= 58) return "Die Grundlage eignet sich für Planungsprüfungen, einzelne Beobachtungen oder Prognosevarianten sind jedoch unsicherer. Wichtige Entscheidungen vor Ort bestätigen.";
@@ -137,6 +138,7 @@ function confidenceExplanation(metrics, stale) {
 export function plainConfidenceLabelDe(metrics, { stale = false, isRetrospective = false } = {}) {
   if (isRetrospective) return "Vergangenes Datum - nur zur Auswertung";
   if (stale) return "Veraltete Daten - Maßnahmen pausiert";
+  if (metrics.quarantine?.length) return "Teilweise Abdeckung";
   const confidence = evidenceConfidence(metrics);
   if (confidence.score >= 78) return "Gute Planungsgrundlage";
   if (confidence.score >= 58) return "Nützlich, mit Unsicherheit";

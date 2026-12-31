@@ -19,7 +19,7 @@ const COPY = Object.freeze({
     resetPersonalisation: "Restore role defaults",
     checkUpdates: "Check updates",
     applyUpdate: "Load new data",
-    snapshotUpdateHint: "Updates are checked when you return to this page.",
+    snapshotUpdateHint: "Checks for published data only. It does not start a refresh.",
     workspaceView: "Workspace view",
     resultsView: "Results",
     mapView: "Map",
@@ -36,7 +36,7 @@ const COPY = Object.freeze({
     selectedRegion: "Selected region",
     updateChecking: "Checking for new data…",
     updateAvailable: "New data is available.",
-    updateCurrent: "You are viewing the latest data.",
+    updateCurrent: "No newer snapshot has been published.",
     updateFailed: "Could not check for updates. Your current view is kept.",
     updatingSnapshot: "Loading the new snapshot…",
     requestedDateAdjusted: "Requested {requested}; showing {displayed}. The requested date is outside this snapshot.",
@@ -240,7 +240,7 @@ const COPY = Object.freeze({
     resetPersonalisation: "Standardeinstellungen wiederherstellen",
     checkUpdates: "Daten prüfen",
     applyUpdate: "Neue Daten laden",
-    snapshotUpdateHint: "Beim Zurückkehren zur Seite wird nach neuen Daten gesucht.",
+    snapshotUpdateHint: "Prüft veröffentlichte Daten, ohne einen neuen Abruf zu starten.",
     workspaceView: "Arbeitsansicht",
     resultsView: "Ergebnis",
     mapView: "Karte",
@@ -257,7 +257,7 @@ const COPY = Object.freeze({
     selectedRegion: "Ausgewählte Region",
     updateChecking: "Neue Daten werden gesucht…",
     updateAvailable: "Neue Daten sind verfügbar.",
-    updateCurrent: "Sie sehen den neuesten Datenstand.",
+    updateCurrent: "Kein neuerer Datenstand veröffentlicht.",
     updateFailed: "Aktualisierung nicht prüfbar. Die aktuelle Ansicht bleibt erhalten.",
     updatingSnapshot: "Der neue Datenstand wird geladen…",
     requestedDateAdjusted: "Angefragt: {requested}; angezeigt: {displayed}. Das angefragte Datum liegt außerhalb dieses Datenstands.",
@@ -487,8 +487,8 @@ const SEVERITY_LABELS = Object.freeze({
 });
 
 const CONFIDENCE_LABELS = Object.freeze({
-  en: { strong: "Stronger evidence", moderate: "Moderate evidence", limited: "Limited evidence" },
-  de: { strong: "Stärkere Evidenz", moderate: "Mittlere Evidenz", limited: "Begrenzte Evidenz" }
+  en: { strong: "Stronger evidence", moderate: "Moderate evidence", limited: "Limited evidence", partial: "Partial coverage" },
+  de: { strong: "Stärkere Evidenz", moderate: "Mittlere Evidenz", limited: "Begrenzte Evidenz", partial: "Teilweise Abdeckung" }
 });
 
 function resolvedLanguage(language) {

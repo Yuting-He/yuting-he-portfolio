@@ -1,8 +1,8 @@
-import { aggregatePredictions, buildLiveBasinPrediction } from "./heatwave-model.js";
+import { aggregateRegion, buildLiveBasinPrediction } from "./heatwave-model.js";
 import { effectiveContext, matchesDefaultContext } from "./heatwave-data.js";
 
 // Exact-area aggregation stays separate from map display and request lifecycles.
-export function createSpatialModel({ state, featureId, clamp }) {
+export function createSpatialModel({ state, featureId }) {
 function profileForDistrict(feature) {
   const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
   const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
@@ -111,19 +111,6 @@ function profileForUnit(level, id) {
   return { exposure: 48, cropSensitivity: 64 };
 }
 
-function weightedPredictionsForUnit(level, id, date) {
-  const predictionMap = predictionsForDate(date);
-  if (level === "basin") {
-    const prediction = predictionMap.get(id);
-    return prediction ? [prediction] : [];
-  }
-  const records = level === "state" ? state.overlapsByState.get(id) : state.overlapsByDistrict.get(id);
-  return (records || []).flatMap((record) => {
-    const prediction = predictionMap.get(String(record.HYBAS_ID));
-    return prediction ? [{ ...prediction, area: record.overlap_km2 }] : [];
-  });
-}
-
 function metricsForUnit(level, id, date = state.date) {
   const overview = state.overview?.metricsByState?.[id]?.[state.audience]?.[date];
   if (level === "state" && overview && matchesDefaultContext(state)) return overview;
@@ -135,31 +122,10 @@ function metricsForUnit(level, id, date = state.date) {
   const contextKey = Object.values(context).join("|");
   const cacheKey = `${date}|${state.audience}|${contextKey}|${level}|${id}`;
   if (state.metricCache.has(cacheKey)) return state.metricCache.get(cacheKey);
-  const predictions = weightedPredictionsForUnit(level, id, date);
-  if (!predictions.length) throw new Error(`No live prediction values for ${level} ${id} on ${date}`);
-  const profile = profileForUnit(level, id);
-  const metrics = aggregatePredictions(predictions, {
-    audience: state.audience,
-    exposure: profile.exposure,
-    cropSensitivity: profile.cropSensitivity,
-    ...context
-  });
-  if (level === "basin") {
-    metrics.spatialCoverage = 100;
-  } else {
-    const records = level === "state" ? state.overlapsByState.get(id) : state.overlapsByDistrict.get(id);
-    const overlapArea = records.reduce((sum, record) => sum + record.overlap_km2, 0);
-    const districtAreas = new Map(records.map((record) => [record.NUTS_ID, record.district_area_km2]));
-    const targetArea = [...districtAreas.values()].reduce((sum, area) => sum + area, 0);
-    metrics.spatialCoverage = Math.round(clamp(overlapArea / targetArea * 100, 0, 100));
-  }
-  metrics.available = metrics.spatialCoverage >= 50 && metrics.completeness >= 85;
-  if (!metrics.available) {
-    metrics.impactScore = Number.NaN;
-    metrics.heatScore = Number.NaN;
-    metrics.dryStressScore = Number.NaN;
-    metrics.wetStressScore = Number.NaN;
-  }
+  const records = level === "state" ? state.overlapsByState.get(id) : state.overlapsByDistrict.get(id);
+  const metrics = aggregateRegion(predictionsForDate(date), records, {
+    audience: state.audience, ...profileForUnit(level, id), ...context
+  }, level === "basin" ? id : null);
   state.metricCache.set(cacheKey, metrics);
   return metrics;
 }

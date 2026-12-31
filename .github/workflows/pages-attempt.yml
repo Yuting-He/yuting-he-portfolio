@@ -1,0 +1,226 @@
+name: Build and verify one Pages candidate
+
+on:
+  workflow_call:
+    inputs:
+      attempt:
+        required: true
+        type: string
+    outputs:
+      rollover:
+        value: ${{ jobs.build.outputs.rollover || jobs.deploy.outputs.rollover }}
+
+env:
+  HEATLENS_ATTEMPT: ${{ inputs.attempt }}
+  HEATLENS_ARTIFACT: heatlens-${{ inputs.attempt }}-${{ github.run_attempt }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # The midnight wait precedes acquisition and can add up to five minutes.
+    timeout-minutes: 26
+    permissions:
+      contents: read
+      actions: read
+      pages: read
+    outputs:
+      heatlens_snapshot: ${{ steps.site-identity.outputs.snapshot_id }}
+      artifact: ${{ steps.site-identity.outputs.artifact }}
+      rollover: ${{ steps.refresh.outputs.rollover || steps.publication-check.outputs.rollover || steps.final-check.outputs.rollover }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - name: Run model, historical snapshot, spatial and page-contract tests
+        run: npm test
+
+      - name: Restore authenticated production baseline
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/last-release.mjs
+
+      - name: Wait for the next Berlin day if midnight is imminent
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: node scripts/release-clock.mjs
+
+      - name: Refresh observed, soil-water and ICON ensemble snapshot
+        id: refresh
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 13
+        run: npm run refresh-data
+
+      - name: Reuse the last validated snapshot for an ordinary site edit
+        id: reuse
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: node scripts/reuse-published-data.mjs
+
+      - name: Validate the actual candidate and its source clocks
+        id: publication-check
+        if: steps.refresh.outputs.rollover == ''
+        run: |
+          node scripts/validate-candidate.mjs
+          if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            node scripts/check-live-freshness.mjs --saved
+          else
+            node scripts/check-live-freshness.mjs
+          fi
+
+      - name: Build, exercise and assemble the exact release
+        id: site-identity
+        if: steps.publication-check.outcome == 'success' && steps.publication-check.outputs.rollover == ''
+        run: |
+          node scripts/build-heatlens-assets.mjs
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:browser
+          node scripts/assemble-site.mjs
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const info = JSON.parse(readFileSync('_site/build-info.json', 'utf8'));
+          appendFileSync(process.env.GITHUB_OUTPUT, 'snapshot_id=' + info.snapshotId + '\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'artifact=' + process.env.HEATLENS_ARTIFACT + '\n');
+          NODE
+
+      - name: Check assembled candidate against public and archived clocks
+        id: final-check
+        if: github.event_name != 'pull_request' && steps.site-identity.outcome == 'success'
+        env:
+          HEATLENS_EXPECTED_SNAPSHOT_ID: ${{ steps.site-identity.outputs.snapshot_id }}
+        run: |
+          node scripts/reuse-published-data.mjs --guard
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            node scripts/check-live-freshness.mjs --assembled --saved
+          else
+            node scripts/check-live-freshness.mjs --assembled
+          fi
+
+      - name: Summarize refresh and publication status
+        if: always()
+        env:
+          HEATLENS_REFRESH_OUTCOME: ${{ steps.refresh.outcome }}
+          HEATLENS_REUSE_OUTCOME: ${{ steps.reuse.outcome }}
+          HEATLENS_PUBLICATION_OUTCOME: ${{ steps.publication-check.outcome }}
+        run: node scripts/check-live-freshness.mjs --summary
+
+      - name: Save acquisition, quality and browser diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.HEATLENS_ARTIFACT }}-diagnostics
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Configure Pages
+        if: steps.final-check.outcome == 'success' && steps.final-check.outputs.rollover == ''
+        uses: actions/configure-pages@v6
+
+      - name: Hand candidate identity and data to deployment
+        if: steps.final-check.outcome == 'success' && steps.final-check.outputs.rollover == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.HEATLENS_ARTIFACT }}-candidate
+          path: |
+            _site/build-info.json
+            _site/assets/live/manifest.json
+            _site/assets/live/forecast.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload site artifact
+        if: steps.final-check.outcome == 'success' && steps.final-check.outputs.rollover == ''
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: ${{ env.HEATLENS_ARTIFACT }}-site
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.rollover == ''
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    outputs:
+      rollover: ${{ steps.preflight.outputs.rollover || steps.verify.outputs.rollover }}
+    env:
+      HEATLENS_EXPECTED_SNAPSHOT_ID: ${{ needs.build.outputs.heatlens_snapshot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - run: npm ci --omit=dev
+
+      - name: Retrieve this run's candidate and re-establish latest production baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.build.outputs.artifact }}-candidate
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "$CANDIDATE" --dir _site
+          node scripts/last-release.mjs
+
+      - name: Recheck after any environment approval or runner delay
+        id: preflight
+        run: |
+          node scripts/reuse-published-data.mjs --guard
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            node scripts/check-live-freshness.mjs --assembled --saved
+          else
+            node scripts/check-live-freshness.mjs --assembled
+          fi
+
+      - name: Deploy to GitHub Pages
+        if: steps.preflight.outputs.rollover == ''
+        id: deployment
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}-site
+
+      - name: Verify the public release and all 16 regional bundles
+        id: verify
+        if: steps.deployment.outcome == 'success'
+        env:
+          HEATLENS_SITE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: node scripts/verify-live-site.mjs --archive
+
+      - name: Save public-site verification diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.HEATLENS_ARTIFACT }}-verification
+          path: |
+            artifacts/live-site-verification.json
+            artifacts/publication-status.json
+            artifacts/release-guard.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Retain only the authenticated, verified production inputs
+        if: steps.verify.outcome == 'success' && steps.verify.outputs.rollover == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: heatlens-release-archive
+          path: artifacts/verified-release/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30

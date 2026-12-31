@@ -1,3 +1,5 @@
+import { SOURCE_FRESHNESS_LIMIT_HOURS } from "../heatwave-freshness.js";
+
 export const DWD_STATION_URLS = Object.freeze({
   stationList: "https://opendata.dwd.de/weather/weather_reports/stationlist_synoptic_germany.csv",
   poiIndex: "https://opendata.dwd.de/weather/weather_reports/poi/"
@@ -5,11 +7,12 @@ export const DWD_STATION_URLS = Object.freeze({
 
 const POI_BASE_URL = "https://opendata.dwd.de/weather/weather_reports/poi";
 const NETWORK_SIZE = 160;
-export const DWD_STATION_MAX_AGE_HOURS = 8;
+export const DWD_STATION_MAX_AGE_HOURS = SOURCE_FRESHNESS_LIMIT_HOURS.dwdTemperature;
 const finite = (value) => Number.isFinite(value);
 const round = (value, digits = 1) => Number(value.toFixed(digits));
 
 function decimal(value) {
+  if (value == null || !value.trim()) return null;
   const number = Number(String(value).replace(",", "."));
   return finite(number) ? number : null;
 }
@@ -165,8 +168,12 @@ export async function fetchDwdTemperatureContext(locations, fetchWithRetry) {
   const available = observations
     .filter(Boolean)
     .filter((station) => isCurrentStationObservation(station.observedAt, observationTime));
-  if (available.length < Math.min(80, stations.length)) {
-    throw new Error(`Only ${available.length} DWD stations returned current observations`);
+  if (!available.length || available.length < Math.min(80, stations.length)) {
+    throw Object.assign(new Error(`Only ${available.length} DWD stations returned current observations`), {
+      code: "STATION_COVERAGE", source: "dwdTemperature", requested: stations.length,
+      failed: observations.filter((item) => !item).length,
+      stale: observations.filter(Boolean).length - available.length
+    });
   }
   const basins = new Map();
   for (const location of locations) {

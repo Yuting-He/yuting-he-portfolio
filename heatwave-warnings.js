@@ -1,4 +1,5 @@
 import { warningAppliesToDate } from "./heatwave-state.js";
+import { berlinDate } from "./heatwave-freshness.js";
 
 // HeatLens refreshes every six hours. This is a display policy, not a DWD
 // guarantee: an older feed must never be presented as live warning information.
@@ -19,13 +20,6 @@ export function warningFeedFreshness(feed, now = Date.now()) {
     ageHours: Number.isFinite(ageHours) ? ageHours : null,
     maximumAgeHours: WARNING_MAXIMUM_AGE_HOURS
   };
-}
-
-function berlinDate(now) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en", {
-    timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(new Date(now)).map(({ type, value }) => [type, value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 export function warningContextForState(feed, { stateId, unitLevel, selectedDate, now = Date.now() }) {

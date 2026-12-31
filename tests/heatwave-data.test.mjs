@@ -76,12 +76,19 @@ test("precomputed state results preserve existing prediction, overlap and profil
         properties: basinGeometry.get(String(basin.id)).properties }, { ...basin.context, ...basin.days[index] })]));
       const weighted = records.map((record) => ({ ...predictions.get(String(record.HYBAS_ID)), area: record.overlap_km2 }));
       for (const audience of Object.keys(AUDIENCES)) {
-        const expected = aggregatePredictions(weighted, { ...DEFAULT_CONTEXT, ...profile, audience });
-        const overlap = records.reduce((sum, record) => sum + record.overlap_km2, 0);
+        const usable = weighted.filter(item => !item.exclusion);
+        const overlap = usable.reduce((sum, item) => sum + item.area, 0);
         const target = [...new Map(records.map((record) => [record.NUTS_ID, record.district_area_km2])).values()]
           .reduce((sum, area) => sum + area, 0);
+        const expected = aggregatePredictions(usable, { ...DEFAULT_CONTEXT, ...profile, audience, targetAreaKm2: target });
+        if (usable.length !== weighted.length) {
+          expected.quarantine = [...new Map(weighted.filter(item => item.exclusion).map(item => [item.id, item.exclusion])).values()];
+          expected.effectiveCoveragePct = Math.min(100, overlap / target * 100);
+          expected.targetAreaKm2 = target;
+        }
         expected.spatialCoverage = Math.round(Math.max(0, Math.min(100, overlap / target * 100)));
-        expected.available = expected.spatialCoverage >= 50 && expected.completeness >= 85;
+        expected.available = overlap / target >= 0.5 && expected.completeness >= 85;
+        if (!expected.available) for (const key of ["impactScore", "heatScore", "dryStressScore", "wetStressScore"]) expected[key] = null;
         assert.deepEqual(payloads.overview.metricsByState[stateId][audience][date], expected, `${stateId}/${audience}/${date}`);
       }
     });
