@@ -302,6 +302,27 @@ function weightedCoverage(predictions, key, targetAreaKm2) {
   return clamp(availableWeight / totalWeight * 100, 0, 100);
 }
 
+export function districtProfile(feature) {
+  const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
+  const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
+  return { exposure: city ? 70 : 50, cropSensitivity: city ? 25 : 65 };
+}
+
+// Coverage includes the whole state. The profile used for its score covers
+// exactly the same overlaps as the weather inputs on this date.
+function usableProfile(records, districtProfiles, excluded, usableArea) {
+  let exposure = 0;
+  let cropSensitivity = 0;
+  for (const row of records) {
+    if (excluded.has(String(row.HYBAS_ID))) continue;
+    const profile = districtProfiles.get(row.NUTS_ID);
+    if (!profile) throw new Error(`Missing district profile ${row.NUTS_ID}`);
+    exposure += profile.exposure * row.overlap_km2;
+    cropSensitivity += profile.cropSensitivity * row.overlap_km2;
+  }
+  return { exposure: exposure / usableArea, cropSensitivity: cropSensitivity / usableArea };
+}
+
 // Both the overview builder and the interactive map use the entire requested
 // geography as denominator, including districts with no valid inputs left.
 export function aggregateRegion(predictions, records, options, basinId = null) {
@@ -341,7 +362,9 @@ export function aggregateRegion(predictions, records, options, basinId = null) {
     throw new RangeError("Overlaps exceed target area");
   }
   const coverage = clamp(usableArea / targetAreaKm2 * 100, 0, 100);
-  const metrics = valid.length ? aggregatePredictions(valid, { ...options, targetAreaKm2 })
+  const profile = excluded.size && usableArea && options?.districtProfiles
+    ? usableProfile(records, options.districtProfiles, excluded, usableArea) : null;
+  const metrics = valid.length ? aggregatePredictions(valid, { ...options, ...profile, targetAreaKm2 })
     : { basinCount: 0, coverageAreaKm2: 0, completeness: 0, dwdNfkCoveragePct: 0, dwdNfkPct: null };
   if (excluded.size) {
     metrics.quarantine = [...excluded.values()];

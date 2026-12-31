@@ -71,6 +71,7 @@ test("precomputed state results preserve existing prediction, overlap and profil
       cropSensitivity: profiles.reduce((sum, item, index) => sum + item.cropSensitivity * weights[index], 0) / total
     };
     assert.deepEqual(payloads.overview.profiles[stateId], profile);
+    const profileByDistrict = new Map(localDistricts.map((district, index) => [district.properties.NUTS_ID, profiles[index]]));
     dataset.forecast.dates.forEach((date, index) => {
       const predictions = new Map(dataset.basins.map((basin) => [String(basin.id), buildLiveBasinPrediction({ id: basin.id,
         properties: basinGeometry.get(String(basin.id)).properties }, { ...basin.context, ...basin.days[index] })]));
@@ -80,7 +81,11 @@ test("precomputed state results preserve existing prediction, overlap and profil
         const overlap = usable.reduce((sum, item) => sum + item.area, 0);
         const target = [...new Map(records.map((record) => [record.NUTS_ID, record.district_area_km2])).values()]
           .reduce((sum, area) => sum + area, 0);
-        const expected = aggregatePredictions(usable, { ...DEFAULT_CONTEXT, ...profile, audience, targetAreaKm2: target });
+        const byUsableArea = key => records.reduce((sum, row, i) => weighted[i].exclusion ? sum
+          : sum + profileByDistrict.get(row.NUTS_ID)[key] * row.overlap_km2, 0) / overlap;
+        const dailyProfile = usable.length === weighted.length ? profile :
+          { exposure: byUsableArea("exposure"), cropSensitivity: byUsableArea("cropSensitivity") };
+        const expected = aggregatePredictions(usable, { ...DEFAULT_CONTEXT, ...dailyProfile, audience, targetAreaKm2: target });
         if (usable.length !== weighted.length) {
           expected.quarantine = [...new Map(weighted.filter(item => item.exclusion).map(item => [item.id, item.exclusion])).values()];
           expected.effectiveCoveragePct = Math.min(100, overlap / target * 100);

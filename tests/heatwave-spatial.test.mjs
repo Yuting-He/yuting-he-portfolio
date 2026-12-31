@@ -78,6 +78,29 @@ test("one isolated basin-day cannot affect neighbouring scores, maxima or soil c
   }
 });
 
+test("partial state scores weight city and county profiles by usable overlaps only", () => {
+  const input = structuredClone(dataset);
+  input.basins[0].days[0].soilMoistureM3M3 = 0.8004;
+  const city = point({ NUTS_ID: "DE112", NAME_LATN: "Kreisfreie Stadt" });
+  const row = { NUTS_ID: "DE112", HYBAS_ID: 2, overlap_km2: 100, district_area_km2: 100 };
+  const { overview } = createHeatlensPayloads({ dataset: input, states, basins,
+    districts: collection([...districts.features, city]), crosswalk: [...crosswalk, row] });
+  assert.equal(overview.profiles.DE1.exposure, 60);
+  for (const audience of ["residents", "municipal"]) {
+    const { state, metricsForUnit, assignSpatialHierarchy } = fixture(audience, { useOverview: false });
+    state.districtFeatures.push(city);
+    state.crosswalk.push(row);
+    state.overview.profiles = overview.profiles;
+    state.liveByBasin.get("1").set(date, input.basins[0].days[0]);
+    assignSpatialHierarchy();
+    const metrics = metricsForUnit("state", "DE1");
+    assert.deepEqual(metrics, overview.metricsByState.DE1[audience][date]);
+    assert.equal(metrics.effectiveCoveragePct, 60);
+    assert.equal(metrics.exposure, 67);
+    assert.equal(metrics.cropSensitivity, 32);
+  }
+});
+
 test("area and completeness gates use full precision and include entirely excluded districts", () => {
   const predictions = new Map([["1", buildLiveBasinPrediction({ id: 1 }, { ...day, soilMoistureM3M3: 0.801 })],
     ["2", buildLiveBasinPrediction({ id: 2 }, day)]]);

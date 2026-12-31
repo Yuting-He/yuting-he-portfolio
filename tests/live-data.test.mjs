@@ -134,6 +134,25 @@ test("all districts and states use valid overlaps and withhold scores below the 
   }
 });
 
+test("daily moisture reaches both screening thresholds without presentation rounding", () => {
+  const sample = structuredClone(snapshot);
+  const basin = sample.basins[0];
+  const date = basin.days[0].date;
+  for (const [value, isolated, invalid] of [
+    [0.8, false, false], [0.8004, true, false], [1, true, false], [1.0004, false, true], [-0.0004, false, true]
+  ]) {
+    const hourly = { time: Array.from({ length: 24 }, (_, i) => date + "T" + String(i).padStart(2, "0") + ":00") };
+    for (const layer of ["3_to_9", "9_to_27", "27_to_81"]) hourly["soil_moisture_" + layer + "cm"] = Array(24).fill(value);
+    const [day] = summarizeForecastResponse({ daily: { time: [date] }, hourly });
+    assert.equal(day.soilMoistureM3M3, value);
+    basin.days[0].soilMoistureM3M3 = day.soilMoistureM3M3;
+    const { quarantine, issues } = candidateQuality(sample);
+    const matches = item => item.basinId === String(basin.id) && item.date === date && item.field === "soilMoistureM3M3";
+    assert.equal(quarantine.find(matches)?.value, isolated ? value : undefined);
+    assert.equal(issues.some(matches), invalid);
+  }
+});
+
 test("hourly VPD and root-zone soil moisture are summarized without invented fields", () => {
   const response = {
     hourly: {
@@ -156,7 +175,7 @@ test("hourly VPD and root-zone soil moisture are summarized without invented fie
   const [day] = summarizeForecastResponse(response);
   assert.equal(day.vpdMaxKpa, 2.1);
   assert.equal(day.precipitation1hMaxMm, 6.4);
-  assert.equal(day.soilMoistureM3M3, 0.255);
+  assert.ok(Math.abs(day.soilMoistureM3M3 - (0.19 * 6 + 0.23 * 18 + 0.27 * 54) / 78) < 1e-14);
   assert.equal(day.waterBalance3dMm, -5);
   assert.equal(day.completeness, 100);
 });

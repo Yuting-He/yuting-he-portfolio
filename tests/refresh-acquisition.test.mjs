@@ -55,6 +55,31 @@ test("429 respects both Retry-After formats and the per-host limit across models
   assert.equal(calls, 3);
 });
 
+test("a request cooling down cannot send after concurrent 429s exhaust its host budget", async () => {
+  let time = epoch;
+  let wake, finishThird;
+  const cooldown = new Promise(resolve => { wake = resolve; });
+  const third = new Promise(resolve => { finishThird = resolve; });
+  let sent = 0;
+  const client = createRefreshClient({
+    now: () => time, random: () => 0, wait: () => cooldown,
+    fetchImpl: async () => {
+      if (++sent === 3) await third;
+      return new Response(null, { status: 429, headers: { "Retry-After": "10" } });
+    }
+  });
+  const start = () => assert.rejects(client.request(origin, { attempts: 1 }), { code: "HTTP_429" });
+  const inFlight = [start(), start(), start()];
+  await Promise.all(inFlight.slice(0, 2));
+  const cooling = assert.rejects(client.request(origin, { repair: true, attempts: 1 }), { code: "RATE_LIMIT_BUDGET" });
+  finishThird();
+  await inFlight[2];
+  time += 10_000;
+  wake();
+  await cooling;
+  assert.equal(sent, 3);
+});
+
 test("time budget blocks oversized Retry-After and expires across consecutive calls", async () => {
   const { client, delays } = fixture(async () => new Response(null, { status: 429 }), 45_000);
   await assert.rejects(client.request(origin), { code: "HTTP_429", stopReason: "deadline" });
@@ -95,6 +120,24 @@ function weather(url) {
     hourly: { time: hours, ...fields("hourly") }, hourly_units: units("hourly"), daily_units: units("daily")
   }));
 }
+
+test("a new ensemble day across Berlin midnight is a window error before field repair", async () => {
+  const { client, events } = fixture(async url => {
+    const rows = weather(url);
+    if (url.searchParams.has("models")) {
+      const shift = time => new Date(Date.parse(time + (time.length === 10 ? "T00:00" : "") + "Z") + 86400000)
+        .toISOString().slice(0, time.length);
+      for (const row of rows) {
+        row.daily.time = row.daily.time.map(shift);
+        row.hourly.time = row.hourly.time.map(shift);
+      }
+    }
+    return Response.json(rows);
+  });
+  await assert.rejects(fetchWeatherBatch(locations, client, 1, 1), { code: "DATE_WINDOW", basinId: locations[0].id });
+  assert.equal(events.filter(event => event.type === "request").length, 3);
+  assert.equal(events.some(event => event.type === "repair"), false);
+});
 
 test("incomplete soil layers are not hidden by otherwise finite daily means", async () => {
   const { client, events } = fixture(async url => {

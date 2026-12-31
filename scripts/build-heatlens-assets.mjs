@@ -2,21 +2,17 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { AUDIENCES, MODEL_VERSION, MAX_ISOLATED_BASINS, aggregateRegion, buildLiveBasinPrediction } from "../heatwave-model.js";
+import { AUDIENCES, MODEL_VERSION, MAX_ISOLATED_BASINS, aggregateRegion, buildLiveBasinPrediction, districtProfile } from "../heatwave-model.js";
 import { DEFAULT_CONTEXT } from "../heatwave-data.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const collection = (features) => ({ type: "FeatureCollection", features });
 
-export function districtProfile(feature) {
-  const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
-  const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
-  return { exposure: city ? 70 : 50, cropSensitivity: city ? 25 : 65 };
-}
+export { districtProfile };
 
-export function regionalMetrics(predictions, records, profile, audience) {
-  return aggregateRegion(predictions, records, { audience, ...profile, ...DEFAULT_CONTEXT });
+export function regionalMetrics(predictions, records, profile, audience, districtProfiles) {
+  return aggregateRegion(predictions, records, { audience, ...profile, ...DEFAULT_CONTEXT, districtProfiles });
 }
 
 export function createHeatlensPayloads({ dataset, states, districts, basins, crosswalk }) {
@@ -72,6 +68,7 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
   for (const stateFeature of stateFeatures) {
     const stateId = stateFeature.properties.NUTS_ID;
     const stateDistricts = districts.features.filter((feature) => feature.properties.NUTS_ID.startsWith(stateId));
+    const districtProfiles = new Map(stateDistricts.map(feature => [feature.properties.NUTS_ID, districtProfile(feature)]));
     const records = crosswalk.filter((record) => record.NUTS_ID.startsWith(stateId));
     if (!records.length) throw new Error(`Missing exact overlap weights for ${stateId}`);
     const districtWeights = new Map();
@@ -84,7 +81,7 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
     };
     metricsByState[stateId] = Object.fromEntries(Object.keys(AUDIENCES).map((audience) => [audience,
       Object.fromEntries([...predictionsByDate].map(([date, predictions]) => [date,
-        regionalMetrics(predictions, records, profiles[stateId], audience)]))]));
+        regionalMetrics(predictions, records, profiles[stateId], audience, districtProfiles)]))]));
     const basinIds = [...new Set(records.map((record) => String(record.HYBAS_ID)))];
     bundles.set(stateId, { schema: "heatlens-state/v1", ...identity, stateId,
       districts: collection(stateDistricts), basins: collection(basinIds.map((id) => basinById.get(id))),

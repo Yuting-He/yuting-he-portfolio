@@ -1,17 +1,8 @@
-import { aggregateRegion, buildLiveBasinPrediction } from "./heatwave-model.js";
+import { aggregateRegion, buildLiveBasinPrediction, districtProfile } from "./heatwave-model.js";
 import { effectiveContext, matchesDefaultContext } from "./heatwave-data.js";
 
 // Exact-area aggregation stays separate from map display and request lifecycles.
 export function createSpatialModel({ state, featureId }) {
-function profileForDistrict(feature) {
-  const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
-  const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
-  return {
-    exposure: city ? 70 : 50,
-    cropSensitivity: city ? 25 : 65
-  };
-}
-
 function addToMap(map, key, value) {
   if (!map.has(key)) map.set(key, []);
   map.get(key).push(value);
@@ -24,7 +15,7 @@ function assignSpatialHierarchy() {
     const id = featureId(feature, "district");
     feature.__centroid = state.d3.geoCentroid(feature);
     state.districtById.set(id, feature);
-    state.districtProfile.set(id, profileForDistrict(feature));
+    state.districtProfile.set(id, districtProfile(feature));
   });
 
   state.basinFeatures.forEach((feature) => {
@@ -124,7 +115,8 @@ function metricsForUnit(level, id, date = state.date) {
   if (state.metricCache.has(cacheKey)) return state.metricCache.get(cacheKey);
   const records = level === "state" ? state.overlapsByState.get(id) : state.overlapsByDistrict.get(id);
   const metrics = aggregateRegion(predictionsForDate(date), records, {
-    audience: state.audience, ...profileForUnit(level, id), ...context
+    audience: state.audience, ...profileForUnit(level, id), ...context,
+    districtProfiles: level === "state" ? state.districtProfile : undefined
   }, level === "basin" ? id : null);
   state.metricCache.set(cacheKey, metrics);
   return metrics;

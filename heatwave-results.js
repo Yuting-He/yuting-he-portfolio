@@ -286,8 +286,11 @@ function renderQualityNote(metrics, plain) {
       + (metrics.available ? "Die Bewertung gilt für die verbleibende Fläche." : "Unter 50 % entfallen Bewertung und Handlungshinweise.")
     : `On ${formatDate(state.date)}, areas with suspect soil moisture were excluded. Usable coverage is ${pct}%. `
       + (metrics.available ? "The score covers the remaining area." : "Below 50% we withhold the score and guidance.");
-  elements.qualityNote.textContent = plain ? message : message + " " + excluded.map(item =>
-    `HYBAS ${item.basinId} · ${item.value} ${item.unit} > ${item.expected.max} ${item.unit}`).join(" · ");
+  elements.qualityNote.textContent = plain ? message : message + " " + excluded.map(item => {
+    const displayed = Number(item.value.toFixed(6));
+    const value = displayed > item.expected.max ? displayed : item.value;
+    return `HYBAS ${item.basinId} · ${value} ${item.unit} > ${item.expected.max} ${item.unit}`;
+  }).join(" · ");
 }
 
 function renderDetails() {

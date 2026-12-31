@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { AUDIENCES, MODEL_VERSION, buildLiveBasinPrediction } from "../heatwave-model.js";
-import { regionalMetrics } from "./build-heatlens-assets.mjs";
+import { districtProfile, regionalMetrics } from "./build-heatlens-assets.mjs";
 import { createHeatlensDataClient } from "../heatwave-data.js";
 import { checkLiveFreshness } from "./check-live-freshness.mjs";
 import { candidateQuality } from "./validate-candidate.mjs";
@@ -36,12 +36,13 @@ function verifyLocalCoverage(bundle, overview, manifest) {
   const { stateId, crosswalk, livePayload } = bundle;
   const ids = new Set(livePayload.basins.map(basin => String(basin.id)));
   const dates = new Set(manifest.quarantine.filter(item => ids.has(item.basinId)).map(item => item.date));
+  const districtProfiles = new Map(bundle.districts.features.map(feature => [feature.properties.NUTS_ID, districtProfile(feature)]));
   for (const date of dates) {
     const index = manifest.forecastDates.indexOf(date);
     const predictions = new Map(livePayload.basins.map(basin => [String(basin.id),
       buildLiveBasinPrediction({ id: basin.id }, { ...basin.context, ...basin.days[index] })]));
     for (const audience of Object.keys(AUDIENCES)) {
-      const expected = regionalMetrics(predictions, crosswalk, overview.profiles[stateId], audience);
+      const expected = regionalMetrics(predictions, crosswalk, overview.profiles[stateId], audience, districtProfiles);
       const actual = overview.metricsByState[stateId]?.[audience]?.[date];
       if (!isDeepStrictEqual(actual, JSON.parse(JSON.stringify(expected)))) {
         throw fail(`Incorrect local coverage or scores for ${stateId} on ${date} (${audience})`);

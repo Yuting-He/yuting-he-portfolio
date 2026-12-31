@@ -76,7 +76,10 @@ const finite = (value) => Number.isFinite(value);
 const sleep = (milliseconds) => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 const average = (values) => {
   const usable = values.filter(finite);
-  return usable.length ? usable.reduce((sum, value) => sum + value, 0) / usable.length : null;
+  if (!usable.length) return null;
+  // Sum deviations so that a constant series at the screening threshold stays exact.
+  const first = usable[0];
+  return first + usable.reduce((sum, value) => sum + (value - first), 0) / usable.length;
 };
 
 function ringAreaAndCentroid(ring) {
@@ -153,17 +156,22 @@ export function createRefreshClient({ fetchImpl = fetch, now = Date.now, wait = 
     for (let attempt = 1; ; attempt++) {
       const context = { ...details, host, attempt, repair };
       try {
-        if (budget.rateLimits > MAX_RATE_LIMITS_PER_HOST) {
-          throw Object.assign(new Error("Rate limit budget exhausted"), { code: "RATE_LIMIT_BUDGET" });
+        // Other workers may extend the cooldown or exhaust the quota while we sleep.
+        for (;;) {
+          if (budget.rateLimits > MAX_RATE_LIMITS_PER_HOST) {
+            throw Object.assign(new Error("Rate limit budget exhausted"), { code: "RATE_LIMIT_BUDGET" });
+          }
+          const delay = budget.resumeAt - now();
+          if (delay <= 0) break;
+          await pause(delay);
         }
+        checkTime();
         if (attempt > 1 || repair) {
           if (budget.retries >= MAX_RETRIES_PER_HOST) {
             throw Object.assign(new Error("Retry budget exhausted"), { code: "RETRY_BUDGET" });
           }
           budget.retries++;
         }
-        while (budget.resumeAt > now()) await pause(budget.resumeAt - now());
-        checkTime();
         onDiagnostic({ type: "request", ...context });
         const requestStarted = now();
         const response = await fetchImpl(url, {
@@ -239,15 +247,17 @@ function buildEnsembleUrl(batch, model) {
 }
 
 function rootZoneMoistureAt(response, index) {
+  let first;
   let weighted = 0;
   let weight = 0;
   SOIL_FIELDS.forEach((field, fieldIndex) => {
     const value = response.hourly?.[field]?.[index];
     if (!finite(value)) return;
-    weighted += value * SOIL_DEPTH_WEIGHTS[fieldIndex];
+    first ??= value;
+    weighted += (value - first) * SOIL_DEPTH_WEIGHTS[fieldIndex];
     weight += SOIL_DEPTH_WEIGHTS[fieldIndex];
   });
-  return weight ? weighted / weight : null;
+  return weight ? first + weighted / weight : null;
 }
 
 export function summarizeForecastResponse(response, { trimContextDays = 0 } = {}) {
@@ -286,7 +296,7 @@ export function summarizeForecastResponse(response, { trimContextDays = 0 } = {}
       precipitation1hMaxMm: finite(values.precipitation1hMaxMm) ? round(values.precipitation1hMaxMm) : null,
       et0Mm: finite(values.et0Mm) ? round(values.et0Mm) : null,
       vpdMaxKpa: finite(values.vpdMaxKpa) ? round(values.vpdMaxKpa, 2) : null,
-      soilMoistureM3M3: finite(values.soilMoistureM3M3) ? round(values.soilMoistureM3M3, 3) : null,
+      soilMoistureM3M3: values.soilMoistureM3M3,
       completeness: Math.round(available / 8 * 100)
     };
   });
@@ -390,6 +400,19 @@ function forecastIssue({ id, days }, dates, ensemble = false) {
 }
 
 function mergeEnsembleDays(basin, d2, seamless) {
+  // A complete, shifted window cannot be repaired by asking for individual fields.
+  // Only runRefresh can promote this to a rollover after checking the Berlin clock.
+  const anchor = basin.days[DISPLAY_PAST_DAYS].date;
+  for (const [source, model, series] of [
+    ["ensembleD2", ENSEMBLE_MODELS.d2, d2], ["ensembleSeamless", ENSEMBLE_MODELS.seamless, seamless]
+  ]) {
+    if (series.days.length === model.forecastDays && series.days[0].date !== anchor &&
+        series.days.every((day, i) => Date.parse(day.date) === Date.parse(series.days[0].date) + i * 86_400_000)) {
+      throw Object.assign(new Error(`Date window mismatch for ${source} in basin ${basin.id}`), {
+        code: "DATE_WINDOW", source, basinId: basin.id, date: series.days[0].date, expected: anchor
+      });
+    }
+  }
   const days = basin.days.map((day, index) => {
     if (index < DISPLAY_PAST_DAYS) return day;
     const nearTerm = d2.days.find((item) => item.date === day.date);
