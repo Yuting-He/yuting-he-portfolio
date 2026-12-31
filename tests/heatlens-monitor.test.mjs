@@ -5,11 +5,31 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MODEL_VERSION } from "../heatwave-model.js";
 import { validateHeatlensManifest } from "../heatwave-data.js";
-import { SOURCE_FRESHNESS_LIMIT_HOURS, SOURCE_POLICY_VERSION } from "../heatwave-freshness.js";
+import { guidanceWindow, SOURCE_FRESHNESS_LIMIT_HOURS, SOURCE_POLICY_VERSION } from "../heatwave-freshness.js";
 import { assessOverview, createProbe, summarizeProbes, WINDOW } from "../scripts/heatlens-monitor.mjs";
 import { classifyJobs, collectRuns, deploymentTiming, summarizeRuns } from "../scripts/monitor-runs.mjs";
 
 const minute = 60_000;
+
+test("the advice window closes at local midnight or immediately after a source limit", () => {
+  const generated = "2026-12-31T06:20:59.747Z";
+  assert.deepEqual(guidanceWindow(generated, "2026-12-31T12:50:00Z"), {
+    guidanceUntil: "2026-12-31T12:50:00.000Z", guidanceLimit: "source", pauseAt: "2026-12-31T12:50:00.001Z"
+  });
+  for (const [start, midnight] of [
+    ["2026-03-28T23:00:00Z", "2026-03-29T22:00:00.000Z"],
+    ["2026-10-24T22:00:00Z", "2026-10-25T23:00:00.000Z"],
+    ["2026-12-31T19:52:46.555Z", "2026-12-31T23:00:00.000Z"]
+  ]) {
+    for (const after of [0, 60 * minute]) {
+      const source = new Date(Date.parse(midnight) + after).toISOString();
+      assert.deepEqual(guidanceWindow(start, source), {
+        guidanceUntil: midnight, guidanceLimit: "berlin-midnight", pauseAt: midnight
+      });
+    }
+  }
+  assert.equal(guidanceWindow(generated, null), null);
+});
 const epoch = Date.parse("2026-12-31T06:20:59.747Z");
 const at = (delta = 0) => new Date(epoch + delta * minute).toISOString();
 const date = "2026-12-31";

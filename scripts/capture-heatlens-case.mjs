@@ -66,6 +66,9 @@ async function capture(browser, manifest, audience, score, actionId) {
   assert.equal(saved.exportedAt, asOf);
   assert.equal(saved.model.snapshotId, manifest.snapshotId);
   assert.equal(saved.model.guidanceStatus, "current");
+  assert.equal(saved.model.guidanceWindow.guidanceLimit, "source");
+  assert.equal(saved.model.guidanceWindow.firstSource, "radolan");
+  assert.equal(saved.model.guidanceWindow.pauseAt, "2026-12-31T12:50:00.001Z");
   assert.equal(saved.region.id, query.get("district"));
   assert.equal(saved.view.date, query.get("date"));
   assert.equal(saved.view.language, "en");

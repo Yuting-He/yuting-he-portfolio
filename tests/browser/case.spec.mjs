@@ -25,6 +25,7 @@ test("the saved Munich case works independently of today’s forecast, clock and
     await expect(figure).toContainText(role + " · " + score + " / 100");
     await figure.scrollIntoViewIfNeeded();
     await expect.poll(() => figure.locator("img").evaluate(i => i.naturalWidth)).toBe(1120);
+    expect(await figure.locator("img").evaluate(img => img.naturalHeight === Number(img.getAttribute("height")))).toBe(true);
   }
   await page.locator("summary").click();
   for (const width of [1440, 900, 390, 320]) {

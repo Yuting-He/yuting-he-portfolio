@@ -28,6 +28,23 @@ export function nextBerlinMidnight(now) {
   return high;
 }
 
+// A source is usable at its exact age limit. The previous day's forecast
+// becomes ineligible at the first instant of the new Berlin date.
+export function guidanceWindow(generatedAt, sourceExpiresAt) {
+  const generated = Date.parse(generatedAt);
+  const source = Date.parse(sourceExpiresAt);
+  if (!Number.isFinite(generated) || !Number.isFinite(source)) return null;
+  const midnight = nextBerlinMidnight(generated);
+  const ageLimit = generated + 36 * 3_600_000;
+  const deadline = Math.min(midnight, source, ageLimit);
+  const guidanceLimit = deadline === midnight ? "berlin-midnight" : deadline === source ? "source" : "snapshot-age";
+  return {
+    guidanceUntil: new Date(deadline).toISOString(),
+    guidanceLimit,
+    pauseAt: new Date(guidanceLimit === "berlin-midnight" ? deadline : deadline + 1).toISOString()
+  };
+}
+
 export function requiredSourceRecords(dataset) {
   const { radolan, dwdTemperature } = dataset?.observations ?? {};
   const { ufz, dwd } = dataset?.soilMoisture ?? {};

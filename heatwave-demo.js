@@ -26,7 +26,7 @@ import {
   serializeViewState
 } from "./heatwave-state.js";
 import { warningFeedFreshness } from "./heatwave-warnings.js";
-import { berlinDate, nextBerlinMidnight, sourcePolicyIssues } from "./heatwave-freshness.js";
+import { berlinDate, guidanceWindow, nextBerlinMidnight, sourcePolicyIssues } from "./heatwave-freshness.js";
 import { createHeatlensDataClient, matchesDefaultContext } from "./heatwave-data.js";
 import { installLocationSearch } from "./heatwave-controls.js";
 import { createSpatialModel } from "./heatwave-spatial.js";
@@ -209,6 +209,10 @@ function updateOperationalFreshness() {
   const now = Date.now();
   const snapshotFreshness = freshnessStatus(state.liveData.generatedAt, now);
   state.sourceFreshness = runtimeSourceFreshness(state.liveData.sourceFreshness, now);
+  const [firstSource, first] = Object.entries(state.sourceFreshness.sources)
+    .sort(([, a], [, b]) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))[0];
+  state.guidanceWindow = { firstSource, sourceExpiresAt: first.expiresAt,
+    ...guidanceWindow(state.liveData.generatedAt, first.expiresAt) };
   const dateChanged = state.liveData.forecast.dates[2] !== berlinDate(now);
   state.freshness = state.sourceFreshness.stale || dateChanged
     ? {
@@ -485,12 +489,21 @@ function renderSummary() {
         "HeatLens remains decision support, not an official warning.";
   elements.forcingSource.textContent = `${state.liveData.forecast.sourceModel} ${isGerman() ? "über" : "via"} Open-Meteo`;
   if (!state.freshness.stale) {
-    const [key, first] = Object.entries(state.sourceFreshness.sources)
-      .sort(([, a], [, b]) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))[0];
-    const name = sourceNames()[key];
+    const { firstSource, sourceExpiresAt, guidanceUntil, guidanceLimit } = state.guidanceWindow;
+    const name = sourceNames()[firstSource];
+    if (guidanceLimit === "berlin-midnight") {
+      elements.liveStatusText.textContent += isGerman()
+        ? ` Ohne neue Prognose pausieren Hinweise zum Berliner Tageswechsel (${formatTimestamp(guidanceUntil)}).`
+        : ` Without a new forecast, advice pauses at Berlin midnight (${formatTimestamp(guidanceUntil)}).`;
+    }
     elements.liveStatusText.textContent += isGerman()
-      ? ` Nächste Quellgrenze · ${name} bis ${formatTimestamp(first.expiresAt)}.`
-      : ` First source expiry · ${name} at ${formatTimestamp(first.expiresAt)}.`;
+      ? ` Nächste Quellgrenze · ${name} bis ${formatTimestamp(sourceExpiresAt)}.`
+      : ` First source expiry · ${name} at ${formatTimestamp(sourceExpiresAt)}.`;
+    if (guidanceLimit === "source") {
+      elements.liveStatusText.textContent += isGerman()
+        ? " Danach pausieren Hinweise ohne neue Daten."
+        : " Advice pauses after that unless new data arrives.";
+    }
   }
   const feed = warningFeedFreshness(state.liveData.warnings);
   const warningNote = document.querySelector("#warning-feed-note");
@@ -1188,6 +1201,7 @@ function currentSnapshot() {
       freshness: state.freshness.label,
       sourceFreshness: state.sourceFreshness,
       forecastAnchor: state.liveData.forecast.dates[2],
+      guidanceWindow: state.guidanceWindow,
       dateChanged: Boolean(state.freshness.dateChanged),
       guidanceStatus: guidance.status
     },

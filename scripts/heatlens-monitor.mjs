@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHeatlensDataClient } from "../heatwave-data.js";
-import { berlinDate, nextBerlinMidnight, sourcePolicyIssues } from "../heatwave-freshness.js";
+import { berlinDate, guidanceWindow, sourcePolicyIssues } from "../heatwave-freshness.js";
 import { freshnessStatus, MODEL_VERSION } from "../heatwave-model.js";
 import { runtimeSourceFreshness } from "../heatwave-state.js";
 import { warningFeedFreshness } from "../heatwave-warnings.js";
@@ -22,13 +22,10 @@ const ratio = (count, total) => total ? count / total : null;
 // Older logs already recorded the effective deadline. Replay that timestamp
 // without assuming a fresh source also keeps the forecast day current.
 function guidanceTiming(sample, now) {
-  const generated = Date.parse(sample.generatedAt);
-  const source = Date.parse(sample.sourceExpiresAt);
-  const midnight = Number.isFinite(generated) ? nextBerlinMidnight(generated) : Infinity;
-  const ageLimit = generated + 36 * 60 * MINUTE;
-  const deadline = sample.guidanceUntil ? Date.parse(sample.guidanceUntil) : Math.min(source, midnight, ageLimit);
-  const guidanceLimit = deadline === midnight ? "berlin-midnight" : deadline === source ? "source"
-    : deadline === ageLimit ? "snapshot-age" : sample.guidanceLimit ?? "unknown";
+  const window = guidanceWindow(sample.generatedAt, sample.sourceExpiresAt);
+  const deadline = Date.parse(sample.guidanceUntil ?? window?.guidanceUntil);
+  const guidanceLimit = sample.guidanceLimit ?? (deadline === Date.parse(window?.guidanceUntil)
+    ? window.guidanceLimit : "unknown");
   const guidanceMinutesLeft = sample.guidance === "unavailable" ? null
     : sample.guidance === "current" ? Math.max(0, (deadline - now) / MINUTE) : 0;
   return { guidanceUntil: iso(deadline), guidanceLimit, guidanceMinutesLeft };

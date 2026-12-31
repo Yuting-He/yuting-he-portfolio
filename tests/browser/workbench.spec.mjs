@@ -303,6 +303,12 @@ test("the first source expiry or Berlin midnight pauses a future view before exp
   await page.goto("/heatwave-demo.html?lang=en&state=DE2&date=" + manifest.forecastDates[3]);
   await ready(page);
   await expect(page.locator("#live-status-text")).toContainText("First source expiry");
+  await expect(page.locator("#live-status-text")).toContainText(midnight <= sourceLimit
+    ? "advice pauses at Berlin midnight" : "Advice pauses after that");
+  await page.locator('[data-language="de"]').click();
+  await expect(page.locator("#live-status-text")).toContainText(midnight <= sourceLimit
+    ? "zum Berliner Tageswechsel" : "Danach pausieren Hinweise");
+  await page.locator('[data-language="en"]').click();
   await expect(page.locator("#action-list li").first()).toBeVisible();
   await page.context().setOffline(true);
   await page.clock.setFixedTime(new Date(firstInvalid));
@@ -315,6 +321,9 @@ test("the first source expiry or Berlin midnight pauses a future view before exp
   expect(snapshot.model.guidanceStatus).toBe("paused");
   expect(snapshot.model.sourceFreshness.stale).toBe(firstInvalid > sourceLimit);
   expect(snapshot.model.dateChanged).toBe(firstInvalid >= midnight);
+  expect(snapshot.model.guidanceWindow.guidanceLimit).toBe(midnight <= sourceLimit ? "berlin-midnight" : "source");
+  expect(snapshot.model.guidanceWindow.pauseAt).toBe(new Date(firstInvalid).toISOString());
+  expect(snapshot.model.guidanceWindow.sourceExpiresAt).toBe(new Date(sourceLimit).toISOString());
   expect(snapshot.model.forecastAnchor).toBe(manifest.forecastDates[2]);
   if (firstInvalid === midnight && firstInvalid <= sourceLimit) {
     await expect(page.locator("#decision-note")).toContainText("forecast day has changed in Berlin");
