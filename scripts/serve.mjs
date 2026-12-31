@@ -11,7 +11,7 @@ const mimeTypes = {
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ".pdf": "application/pdf"
 };
 
 createServer((request, response) => {
@@ -19,7 +19,7 @@ createServer((request, response) => {
   const relativePath = requestPath === "/" ? "index.html" : requestPath.replace(/^\/+/, "");
   const filePath = normalize(join(root, relativePath));
 
-  if (!filePath.startsWith(root) || !existsSync(filePath)) {
+  if (!filePath.startsWith(root) || /\.doc[xm]?$/i.test(filePath) || !existsSync(filePath)) {
     response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     response.end("Not found");
     return;

@@ -4,3 +4,7 @@ desktop.ini
 *.tmp
 *.log
 node_modules/
+
+# Keep editable Word originals local. The public CV is a PDF.
+*.[dD][oO][cC]
+*.[dD][oO][cC][xXmM]
