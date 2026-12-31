@@ -9,3 +9,7 @@ artifacts/
 assets/live/manifest.json
 assets/live/snapshots/
 _site/
+
+# Keep editable Word originals local. The public CV is a PDF.
+*.[dD][oO][cC]
+*.[dD][oO][cC][xXmM]
