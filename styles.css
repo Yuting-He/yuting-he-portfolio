@@ -11,12 +11,13 @@ body.portfolio {
   background: var(--paper);
   color: var(--ink);
   font: 16px/1.53 "Segoe UI", Arial, sans-serif;
+  overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
 
   *, *::before, *::after { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  [id] { scroll-margin-block-start: calc(var(--header) + 18px); }
-  h1, h2, h3, h4, p, figure { margin: 0; }
+  [id] { scroll-margin-block-start: calc(var(--sticky-height, var(--header)) + 18px); }
+  h1, h2, h3, h4, h5, p, figure { margin: 0; }
   h1, h2, h3, .note h4 {
     font-family: var(--serif);
     font-weight: 400;
@@ -28,7 +29,10 @@ body.portfolio {
   h3 { font-size: clamp(30px, 2.8vw, 38px); }
   a { color: inherit; text-underline-offset: .23em; text-decoration-thickness: 1px; }
   a:hover { text-decoration-thickness: 2px; }
-  a, button, summary { touch-action: manipulation; }
+  a, button, summary {
+    touch-action: manipulation;
+    scroll-margin-block: calc(var(--sticky-height, var(--header)) + 10px) 10px;
+  }
   button, summary { color: inherit; font: inherit; cursor: pointer; }
   :focus-visible { outline: 3px solid #d47925; outline-offset: 4px; }
   [tabindex="-1"]:focus { outline: none; }
@@ -46,7 +50,7 @@ body.portfolio {
     text-transform: uppercase;
   }
   .site-header {
-    position: sticky;
+    position: var(--nav-position, sticky);
     top: 0;
     z-index: 20;
     margin-bottom: calc(-1 * var(--header));
@@ -60,16 +64,16 @@ body.portfolio {
     align-items: center;
   }
   .header-inner {
-    height: var(--header);
+    min-height: var(--header);
     justify-content: space-between;
     border-bottom: 1px solid #e6f4f439;
   }
   .brand, .site-header nav a, .primary, .secondary, .credentials a, .email, footer a {
     text-decoration: none;
   }
-  .brand { gap: 12px; min-height: 44px; font-size: 19px; font-weight: 600; letter-spacing: -.025em; }
+  .brand { flex-shrink: 0; gap: 12px; min-height: 44px; font-size: 19px; font-weight: 600; letter-spacing: -.025em; }
   .brand svg { width: 38px; color: var(--mint); }
-  .site-header nav { gap: clamp(16px, 2.6vw, 34px); font-weight: 600; font-size: 14px; }
+  .site-header nav { flex-wrap: wrap; justify-content: flex-end; gap: 0 clamp(16px, 2.6vw, 34px); font-weight: 600; font-size: 14px; }
   .site-header nav a { min-height: 44px; gap: 5px; }
   .site-header nav a:last-child { padding: 0 20px; border: 1px solid #ecf7f6a6; border-radius: 30px; }
   .site-header nav a:hover, .credentials a:hover, .secondary:hover, footer a:hover, .email:hover { text-decoration: underline; }
@@ -128,12 +132,18 @@ body.portfolio {
     border: 1px solid #adc3bd;
     background: transparent;
     font-size: 14px;
-    font-weight: 550;
+    font-weight: 600;
   }
   #focus-choices svg { width: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
   #focus-choices button:hover { background: #e0eee8; border-color: var(--green); }
-  #focus-choices button[aria-pressed="true"] { color: white; background: var(--ink); border-color: var(--ink); font-weight: 700; }
+  #focus-choices button[aria-pressed="true"] { color: white; background: var(--ink); border-color: var(--ink); }
   #focus-choices button[aria-pressed="true"] svg { color: var(--mint); stroke-width: 2.2; }
+  @media (forced-colors: active) {
+    .brand svg, #focus-choices button[aria-pressed="true"] svg { color: currentColor; }
+    #focus-choices button[aria-pressed="true"] { border-color: Highlight; text-decoration: underline 3px; text-underline-offset: .25em; }
+    .project:first-child .primary { border: 1px solid LinkText; }
+    :focus-visible { outline-color: Highlight; }
+  }
 
   #project-list, .pair, .about, .timeline, .timeline article, .methods, .note {
     display: grid;
@@ -195,7 +205,33 @@ body.portfolio {
   summary:hover { color: var(--ink); }
   .note { padding: 10px 0 30px; }
   .note h4 { font-size: 28px; margin-block: 10px 16px; }
+  .note h5 { font-size: 18px; font-weight: 600; line-height: 1.4; margin-block-end: 10px; text-wrap: pretty; }
   .note p + p { margin-top: 14px; }
+  .note strong { color: var(--ink); font-weight: 600; }
+  .replay-evidence {
+    width: 100%;
+    margin-bottom: 18px;
+    border-spacing: 0;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+  }
+  .replay-evidence caption {
+    text-align: left;
+    font-weight: 600;
+    line-height: 1.4;
+    padding: 12px 16px;
+    background: #e7f0eb;
+    border-radius: 6px 6px 0 0;
+  }
+  .replay-evidence caption span { display: block; color: var(--slate); font-size: 14px; font-weight: 400; }
+  .replay-evidence th, .replay-evidence td { padding: 10px 16px; border-top: 1px solid var(--line); }
+  .replay-evidence th { font-weight: 400; }
+  .replay-evidence td { color: var(--green); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .holdouts { margin: 16px 0 6px; border-left: 3px solid #70aba0; padding-left: 16px; }
+  .holdouts dt { font-weight: 600; }
+  .holdouts dd { color: var(--slate); margin: 0; }
+  .holdouts dd + dt { margin-top: 10px; }
+  .diagram-link { display: inline-block; padding-block: 8px; color: var(--green); font-weight: 600; }
   .links { flex-wrap: wrap; gap: 5px 22px; color: var(--green); margin-top: 16px; font-weight: 600; }
   .links a { padding-block: 6px; }
   .project:not(:first-child) {
@@ -205,7 +241,7 @@ body.portfolio {
     row-gap: 22px;
   }
   .project:not(:first-child) .question { font-size: 18px; }
-  .project:not(:first-child) .actions { margin: 14px 0 0; }
+  .project:not(:first-child) .actions { margin: auto 0 0; padding-top: 14px; }
   .project:not(:first-child) .evidence, .project:not(:first-child) .limit { display: none; }
   .project:not(:first-child) .primary { background: none; padding: 0; color: var(--green); }
   .project:not(:first-child) .primary:hover { text-decoration: underline; }
@@ -291,7 +327,7 @@ body.portfolio {
     #project-list, .pair, .about, .methods, .project:first-child, .note { grid-template-columns: minmax(0, 1fr); }
     .project:first-child { row-gap: 20px; }
     .project:not(:first-child) { grid-row: auto; grid-template-rows: auto; row-gap: 12px; }
-    .project:not(:first-child) .actions { margin-top: 6px; }
+    .project:not(:first-child) .actions { padding-top: 6px; }
     .note, .about, .pair { gap: 20px; }
     .more { margin-bottom: 40px; }
     .more > summary { padding: 16px; }
@@ -308,7 +344,7 @@ body.portfolio {
 
   @media (max-width: 599px) {
     --header: 64px;
-    .site-header nav { gap: 16px; font-size: 13px; }
+    .site-header nav { column-gap: 16px; font-size: 13px; }
     .site-header nav a:last-child { padding: 0; border: 0; }
     .brand svg { width: 34px; }
     .hero { padding: calc(var(--header) + 37px) 0 34px; }
@@ -338,18 +374,27 @@ body.portfolio {
     .project .evidence { font-size: 15px; }
     .more > summary span { display: none; }
     .links { column-gap: 16px; font-size: 15px; }
+    .replay-evidence th, .replay-evidence td, .replay-evidence caption { padding-inline: 10px; }
     summary { font-size: 15px; }
   }
 
   @media (max-width: 375px) {
     .wrap { width: calc(100% - 32px); }
-    .site-header nav { gap: 12px; }
-    .hero .eyebrow { font-size: 9px; gap: 7px; }
+    .site-header nav { column-gap: 12px; }
+    .hero .eyebrow { gap: 7px; letter-spacing: .06em; }
     .intro { font-size: 18px; }
-    #focus-choices button { font-size: 12px; gap: 4px; }
+    #focus-choices button { gap: 4px; padding-inline: 3px; }
     #focus-choices svg { width: 14px; }
     .actions { font-size: 14px; column-gap: 12px; }
     .primary { padding-inline: 12px; }
+  }
+  &.wrapped-nav {
+    --nav-position: relative;
+    --sticky-height: 0px;
+  }
+  @media (max-height: 420px), (max-width: 290px) {
+    --nav-position: relative;
+    --sticky-height: 0px;
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; }

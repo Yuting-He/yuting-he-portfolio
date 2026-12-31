@@ -7,6 +7,18 @@
   const gridscout = document.querySelector("#gridscout");
   const drought = document.querySelector("#drought");
 
+  // Enlarged text can wrap the navigation without changing the viewport.
+  // A multi-row header must scroll away so it cannot hide a fragment target.
+  const header = document.querySelector(".header-inner");
+  function fitHeader() {
+    const wrapped = header.offsetHeight > parseFloat(getComputedStyle(header).minHeight) + 1;
+    document.body.classList.toggle("wrapped-nav", wrapped);
+  }
+  if ("ResizeObserver" in window) {
+    fitHeader();
+    new ResizeObserver(fitHeader).observe(header);
+  }
+
   const paths = {
     overview: { projects: [heatlens, gridscout, drought], invitation: contact.textContent },
     risk: { projects: [heatlens, drought, gridscout], invitation: "Let’s talk about hydrology and spatial risk" },

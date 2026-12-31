@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MODEL_VERSION } from "../heatwave-model.js";
+import { validateHeatlensManifest } from "../heatwave-data.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WATT_STATIC_EXTENSIONS = new Set([
@@ -123,27 +124,32 @@ export async function assembleSite({ root = ROOT, outputDir, commit = process.en
     throw new Error("Site output must be a dedicated directory inside the source root");
   }
   // Validate the complete dependency graph before replacing a prior artifact.
-  const files = await collectSiteFiles(root);
-  const manifest = JSON.parse(await readFile(resolve(root, "assets/live/manifest.json"), "utf8"));
+  const candidates = await collectSiteFiles(root);
+  const manifest = validateHeatlensManifest(JSON.parse(await readFile(resolve(root, "assets/live/manifest.json"), "utf8")));
   const forecast = JSON.parse(await readFile(resolve(root, "assets/live/forecast.json"), "utf8"));
-  const snapshotId = manifest.snapshotId ?? manifest.id ?? manifest.version;
-  if (!snapshotId || manifest.generatedAt !== forecast.generatedAt) throw new Error("Site manifest and forecast must describe the same snapshot");
-  if (typeof snapshotId !== "string" || !/^[a-z\d][a-z\d._-]*$/i.test(snapshotId)) throw new Error("Invalid immutable snapshot identifier");
+  const { snapshotId } = manifest;
+  if (manifest.generatedAt !== forecast.generatedAt) throw new Error("Site manifest and forecast must describe the same snapshot");
   const liveRoot = resolve(root, "assets/live");
-  const snapshotRoot = resolve(liveRoot, "snapshots", String(snapshotId));
-  const parts = [manifest.overview, ...Object.values(manifest.states || {})];
-  if (!manifest.overview || !parts.length) throw new Error("Site manifest must include overview data");
-  for (const part of parts) {
-    if (!part?.url || !localReference(part.url)) throw new Error("Snapshot assets must use local versioned URLs");
-    const path = resolve(liveRoot, part.url);
-    if (!inside(snapshotRoot, path)) throw new Error(`Snapshot asset is outside its immutable version: ${part.url}`);
-    const bytes = await readFile(path);
+  const activeAssets = new Set();
+  for (const [stateId, part] of [[null, manifest.overview], ...Object.entries(manifest.states)]) {
+    const file = `assets/live/${part.url}`;
+    if (!candidates.includes(file)) throw new Error(`Missing snapshot asset: ${part.url}`);
+    const bytes = await readFile(resolve(liveRoot, part.url));
     const digest = createHash("sha256").update(bytes).digest("hex");
     if (part.sha256 !== digest || part.bytes !== bytes.length) throw new Error(`Snapshot asset does not match manifest: ${part.url}`);
+    const payload = JSON.parse(bytes);
+    if (payload?.schema !== (stateId ? "heatlens-state/v1" : "heatlens-overview/v1") ||
+        payload.snapshotId !== snapshotId || payload.modelVersion !== MODEL_VERSION ||
+        payload.generatedAt !== forecast.generatedAt || (stateId && payload.stateId !== stateId)) {
+      throw new Error(`Snapshot asset identity does not match manifest: ${part.url}`);
+    }
+    activeAssets.add(file);
   }
+  // A reused worktree can contain immutable assets from earlier model runs.
+  const files = candidates.filter(file => !file.startsWith("assets/live/snapshots/") || activeAssets.has(file));
   const buildInfo = {
     schema: "heatlens-site-build/v1", builtAt: new Date(now).toISOString(),
-    commit: commit || gitRevision(root), modelVersion: manifest.modelVersion || MODEL_VERSION,
+    commit: commit || gitRevision(root), modelVersion: MODEL_VERSION,
     snapshotId, snapshotGeneratedAt: forecast.generatedAt,
     publicationMode: "unknown", savedDataFreshness: null
   };

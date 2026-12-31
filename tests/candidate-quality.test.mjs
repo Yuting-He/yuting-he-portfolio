@@ -17,7 +17,7 @@ test("the Pages candidate and saved-snapshot commands finish in separate Node pr
   t.after(() => rm(cwd, { recursive: true, force: true }));
   await mkdir(join(cwd, "assets/live"), { recursive: true });
   await cp(join(root, "scripts"), join(cwd, "scripts"), { recursive: true });
-  for (const file of ["package.json", "heatwave-model.js", "heatwave-freshness.js",
+  for (const file of ["package.json", "heatwave-model.js", "heatwave-guidance.js", "heatwave-freshness.js",
     "assets/live/forecast.json", "assets/hydrobasins-de-level8.geojson", "assets/basin-nuts3-crosswalk.json"]) {
     await copyFile(join(root, file), join(cwd, file));
   }

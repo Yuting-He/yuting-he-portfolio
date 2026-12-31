@@ -153,6 +153,22 @@ for (const width of [320, 360, 390, 430, 600, 768, 1024, 1366]) {
       await button.click();
       await checkPath(page, focus);
       await expect(button).toBeFocused();
+      // Include lazy screenshots and the overlap map even when their note is collapsed.
+      // Scrolling to each image would invalidate the first-screen checks below.
+      const decoded = await page.locator(".hero img, #project-list img").evaluateAll(async images =>
+        Promise.all(images.map(async image => {
+          image.loading = "eager";
+          await image.decode();
+          return new URL(image.currentSrc).pathname.split("/").pop();
+        })));
+      expect(decoded).toContain(width <= 640 ? "hero-mobile.webp" : "hero-desktop.webp");
+      expect(decoded).toContain("munich-overlap.svg");
+      for (const project of ["gridscout-replay", "heatlens-workbench"]) {
+        expect(decoded).toContainEqual(expect.stringMatching(new RegExp("^" + project + "(-small)?\\.webp$")));
+      }
+      const positions = await choices.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()));
+      expect(positions.map(({ x, width, height }) => [x, width, height])).toEqual(
+        boxes.map(({ x, width, height }) => [x, width, height]));
       await expectNoHorizontalOverflow(page);
       const primary = page.locator("#project-list article:first-child .primary");
       if (width === 390 || width === 1366) {
@@ -214,6 +230,10 @@ test("keyboard and shared URLs reach the right article, study note and evidence"
   await page.reload();
   await expect(page.locator("#research")).toBeInViewport();
   await expect(page.locator("#drought .secondary")).toHaveAttribute("href", "./assets/Yuting_He_CV.pdf#page=2");
+  await page.locator("#research .diagram-link").click();
+  await expect(page.locator("#validation-design")).toBeFocused();
+  await expect(page.locator("#validation-design figcaption")).toContainText("Conceptual");
+  await expect(page.locator("#validation-design .validation")).toBeInViewport();
   await page.goto("/index.html?focus=tools");
   await page.locator("#gridscout .secondary").click();
   await expect(page.locator("#gridscout-note")).toBeInViewport();
@@ -222,10 +242,78 @@ test("keyboard and shared URLs reach the right article, study note and evidence"
   await expect(page.locator("#evidence-link")).toBeEnabled();
 });
 
+test("the two inspection examples match their received evidence in the mission replay", async ({ page }) => {
+  await page.goto("/index.html?focus=tools#gridscout-note");
+  const note = page.locator("#gridscout-note");
+  await expect(note).toBeVisible();
+  await expect(note).toContainText("LINE_058");
+  await expect(note).toContainText("T+51");
+  await expect(note).toContainText("beyond Drone 4’s viewing radius");
+  await expect(note.locator("caption")).toContainText("LINE_015 · T+82");
+  const estimates = await note.locator(".replay-evidence td").allTextContents();
+  expect(estimates).toHaveLength(3);
+  await note.getByRole("link", { name: /Replay the mission/ }).click();
+  await page.locator('[data-chapter="4"]').click();
+  await expect(page.locator("#story-what")).toContainText("LINE_058 stays Unknown");
+  await page.locator('[data-chapter="5"]').click();
+  await expect(page.locator("#story-why")).toContainText("LINE_015 lies beyond its nearby viewing radius");
+  await expect(page.locator("#story-what")).toContainText("after the LINE_058 image result");
+  await expect(page.locator('[data-chapter="5"]')).toContainText("Dispatch Drone 5");
+  await page.locator('[data-chapter="8"]').click();
+  const metrics = page.locator("#story-metric");
+  await expect(metrics).toContainText("Continue monitoring");
+  for (const estimate of estimates) await expect(metrics).toContainText(estimate);
+  await page.locator("#evidence-link").click();
+  await expect(page.locator("#dashboard-context")).toContainText("LINE_015 · T+82");
+});
+
+test("enlarged content fits narrow screens and keeps note headings in view", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto("/index.html?focus=ml");
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "200%";
+    for (const note of document.querySelectorAll("details")) note.open = true;
+  });
+  await expect(page.locator(".site-header")).toHaveCSS("position", "relative");
+  await expectNoHorizontalOverflow(page);
+  await page.locator("#drought .primary").click();
+  await expect(page.locator("#research h4")).toBeInViewport();
+  await expect(page.locator("#research")).toBeFocused();
+  await page.evaluate(() => { document.documentElement.style.zoom = ""; });
+  await expect(page.locator(".site-header")).toHaveCSS("position", "sticky");
+  await page.locator("#research .diagram-link").click();
+  const diagram = await page.locator("#validation-design").boundingBox();
+  expect(diagram.y).toBeGreaterThan((await page.locator(".site-header").boundingBox()).height);
+});
+
+test("the selected interest has a non-colour cue when system colours override button fills", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/index.html?focus=risk#projects");
+  const selected = page.locator('#focus-choices [aria-pressed="true"]');
+  await expect(selected).toHaveCSS("text-decoration-line", "underline");
+  await selected.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  await expect(selected).toHaveAttribute("data-focus", "ml");
+  await expect(selected).toHaveCSS("text-decoration-line", "underline");
+  await expect(page.locator('[data-focus="risk"]')).toHaveCSS("text-decoration-line", "none");
+});
+
 test("the climate path opens Munich with the correct district and evidence mode", async ({ page }) => {
   await page.goto("/index.html?focus=risk");
   await checkPath(page, "risk");
   await expect.poll(() => page.locator("#munich-map img").evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+  const overlaps = await (await page.request.get("/assets/basin-nuts3-crosswalk.json")).json();
+  const munich = overlaps.filter(row => row.NUTS_ID === "DE212");
+  expect(munich).toHaveLength(8);
+  const largest = munich.sort((a, b) => b.overlap_km2 - a.overlap_km2)[0];
+  const share = (100 * largest.overlap_km2 / largest.district_area_km2).toFixed(1) + "%";
+  await page.locator("#heatlens summary").click();
+  const method = page.locator("#heatlens-note");
+  await expect(method).toContainText(largest.overlap_km2.toFixed(1) + " km²");
+  await expect(method).toContainText(largest.district_area_km2.toFixed(1) + " km²");
+  await expect(method).toContainText(share + " of the district");
+  await expect(page.locator("#munich-map img")).toHaveAttribute("alt", new RegExp(largest.HYBAS_ID));
   await page.locator("#heatlens .primary").click();
   await expect(page.locator("#location-search")).toBeEnabled();
   await expect(page.locator("#region-title")).toContainText("München");
@@ -244,6 +332,8 @@ test("the static document preserves the full overview and the research note", as
     await expect(page.locator("#gridscout .primary")).toHaveAttribute("href", "./watt-hackathon/index.html");
     await page.locator("#drought .primary").click();
     await expect(page.locator("#research")).toBeVisible();
+    await page.locator("#research .diagram-link").click();
+    await expect(page.locator("#validation-design")).toBeInViewport();
     await expectNoHorizontalOverflow(page);
   } finally { await page.close(); }
 });

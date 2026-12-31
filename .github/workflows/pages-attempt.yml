@@ -82,6 +82,7 @@ jobs:
           npx playwright install --with-deps --only-shell chromium
           npm run test:browser
           node scripts/assemble-site.mjs
+          npm run verify:portfolio
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from 'node:fs';
           const info = JSON.parse(readFileSync('_site/build-info.json', 'utf8'));

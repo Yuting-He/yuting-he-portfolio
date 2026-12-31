@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildHeatlensAssets } from "../scripts/build-heatlens-assets.mjs";
-import { VERIFIED_BINARY_FILES, VERIFIED_FRONTEND_FILES, verifyLiveSite } from "../scripts/verify-live-site.mjs";
+import { PAGES, VERIFIED_BINARY_FILES, VERIFIED_FRONTEND_FILES, verifyLiveSite } from "../scripts/verify-live-site.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE = resolve(ROOT, ".cache");
@@ -18,7 +18,7 @@ test.before(async () => {
   directory = await mkdtemp(resolve(CACHE, "verify-live-test-"));
   manifest = await buildHeatlensAssets({ root: ROOT, outputDirectory: resolve(directory, "data") });
   defaults = new Map();
-  for (const path of ["index.html", "heatwave-demo.html", "watt-hackathon/index.html", "watt-hackathon/schedule.html", ...VERIFIED_FRONTEND_FILES, ...VERIFIED_BINARY_FILES, "assets/live/forecast.json"]) {
+  for (const path of [...PAGES, ...VERIFIED_FRONTEND_FILES, ...VERIFIED_BINARY_FILES, "assets/live/forecast.json"]) {
     defaults.set(path, await readFile(resolve(ROOT, path)));
   }
   defaults.set("assets/live/manifest.json", Buffer.from(JSON.stringify(manifest)));
@@ -69,7 +69,7 @@ test("deployed saved data verifies genuine builder hashes, pages and all modules
     VERIFIED_FRONTEND_FILES.filter((file) => file.endsWith(".js")));
   assert.equal(report.overviewIntegrityVerified, true);
   assert.equal(report.regionalIntegrityVerified, true);
-  assert.equal(report.binaryFiles.length, 7);
+  assert.equal(report.binaryFiles.length, 9);
   assert.deepEqual(report.binaryFiles.map((file) => file.path), VERIFIED_BINARY_FILES);
   for (const binary of report.binaryFiles) {
     assert.equal(binary.matchesCheckout, true);

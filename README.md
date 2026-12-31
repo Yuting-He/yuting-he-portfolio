@@ -24,6 +24,8 @@ The general public CV is `assets/Yuting_He_CV.pdf`, with only the contact channe
 
 ## HeatLens capabilities
 
+The [Munich replay](heatlens-case.html) follows an archived forecast through its first source expiry. It runs without a request to the moving weather feed. Open it through the local preview at `/heatlens-case.html` to compare two saved views and three visit times.
+
 The [release guide](docs/heatlens-release.md#local-exclusions) describes how HeatLens isolates individual basin-days with suspect soil moisture. Coverage and guidance are recalculated locally. The source values stay in the original snapshot for inspection.
 
 - live DWD ICON forcing plus ICON-D2/EU/Global daily ensemble means and hourly member standard deviations
@@ -44,11 +46,22 @@ The [release guide](docs/heatlens-release.md#local-exclusions) describes how Hea
 - direct escalation links to DWD warnings, the German state flood portals, and the UFZ soil-water monitor
 - shareable URL state and JSON snapshot export
 - complete English/German interface switching, including generated explanations, actions, dates, status messages, and shareable `lang` state
-- per-source freshness, source completeness, spatial coverage, station-distance, and ensemble-dispersion evidence grades
+- separate source clocks, overlap coverage, station matching and forecast spread, with explicit missing and preliminary observations
 - searchable state/district navigation, consistent map selection and explicit drill-down breadcrumbs
 - results-first mobile workspace with map/results tabs, collapsible role settings and priority actions
 - explicit expired-link date notices, a Berlin-time date strip and in-page snapshot update checks
 - versioned national overview and on-demand state bundles, verified by SHA-256 before use
+
+## Evidence and reproducibility
+
+The `0.9.0-evidence` model uses one [ordered action policy](heatwave-guidance.js) for English and German, plain and technical views, and JSON exports. The [coverage comparison](docs/coverage.md) explains the switch from the 0.8.0 baseline to full-area coverage. The [monitor](docs/heatlens-monitor.md) records service availability separately from guidance validity. The [validation protocol](docs/validation-protocol.md) specifies how to test future outcomes.
+
+The 31 December 2026 case uses the original 06:20:59 UTC forecast archive. The rolling public forecast changes, so these commands require the matching archived file. They check its digest before processing. The second command requires Playwright Chromium and replaces only the two replay screenshots.
+
+```sh
+node scripts/replay-evidence.mjs /path/to/forecast.json.gz
+node scripts/capture-heatlens-case.mjs /path/to/forecast.json.gz
+```
 
 ## Decision boundary
 

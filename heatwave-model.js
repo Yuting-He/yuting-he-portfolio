@@ -1,4 +1,4 @@
-export const MODEL_VERSION = "0.8.1-local-coverage";
+export const MODEL_VERSION = "0.9.0-evidence";
 
 // Keep the input unchanged. At most 1% of the 614-basin catalogue can be
 // isolated in a snapshot. Impossible values still block the whole candidate.
@@ -11,7 +11,7 @@ export function soilMoistureExclusion(basinId, day) {
   return { code: "SOIL_MOISTURE_RANGE", source: "forecast", basinId: String(basinId), date: day.date,
     field: "soilMoistureM3M3", value, unit: "m³/m³", expected: { min: 0, max: SOIL_MOISTURE_LIMIT } };
 }
-export const RECOMMENDATION_POLICY_VERSION = "0.8.0";
+export { RECOMMENDATION_POLICY_VERSION, actionsFor, guidancePlan } from "./heatwave-guidance.js";
 
 export const AUDIENCES = {
   residents: "Residents",
@@ -162,7 +162,6 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 const round = (value, digits = 0) => Number(value.toFixed(digits));
 const normalized = (value, min, max) => clamp((value - min) / (max - min), 0, 1) * 100;
 const reverseNormalized = (value, wet, dry) => normalized(wet - value, 0, wet - dry);
-const action = (category, text, focus = false) => ({ category, text, focus });
 const optionalNumber = (value, digits = 1) => Number.isFinite(value) ? round(value, digits) : null;
 
 function weightedBlend(parts) {
@@ -302,6 +301,16 @@ function weightedCoverage(predictions, key, targetAreaKm2) {
   return clamp(availableWeight / totalWeight * 100, 0, 100);
 }
 
+// Each area in the crosswalk is recorded to four decimal places in km².
+// Check the complete overlay before excluding suspect inputs. A gap in one
+// district must never offset a double-counted overlap in another.
+function checkArea(mapped, target, roundedTerms) {
+  if (!Number.isFinite(target) || target <= 0) throw new RangeError("Invalid target area");
+  if (!Number.isFinite(mapped) || mapped - target > roundedTerms * 0.00005) {
+    throw new RangeError("Overlaps exceed target area");
+  }
+}
+
 export function districtProfile(feature) {
   const name = String(feature.properties.NAME_LATN || feature.properties.NUTS_NAME || "");
   const city = /Kreisfreie Stadt|Stadtkreis|Berlin|Hamburg|Bremen/i.test(name);
@@ -328,7 +337,7 @@ function usableProfile(records, districtProfiles, excluded, usableArea) {
 export function aggregateRegion(predictions, records, options, basinId = null) {
   const valid = [];
   const excluded = new Map();
-  const districts = new Map();
+  let targetAreaKm2 = 0;
   let usableArea = 0;
   const include = (id, area) => {
     const prediction = predictions.get(String(id));
@@ -344,33 +353,36 @@ export function aggregateRegion(predictions, records, options, basinId = null) {
   if (basinId !== null) {
     const area = predictions.get(String(basinId))?.area;
     include(basinId, area);
-    districts.set(basinId, area);
+    targetAreaKm2 = area;
   } else {
+    const districts = new Map();
     for (const row of records) {
-      if (!Number.isFinite(row.district_area_km2) || row.district_area_km2 <= 0 ||
-          districts.has(row.NUTS_ID) && districts.get(row.NUTS_ID) !== row.district_area_km2) {
+      const { NUTS_ID: id, district_area_km2: target, overlap_km2: area } = row;
+      const district = districts.get(id) ?? { target, mapped: 0, basins: new Set() };
+      if (!id || !Number.isFinite(target) || target <= 0 || target !== district.target) {
         throw new RangeError("Invalid target district area");
       }
-      districts.set(row.NUTS_ID, row.district_area_km2);
-      include(row.HYBAS_ID, row.overlap_km2);
+      const basin = String(row.HYBAS_ID);
+      if (district.basins.has(basin)) throw new RangeError(`Duplicate overlap for ${id} and ${basin}`);
+      include(basin, area);
+      district.basins.add(basin);
+      district.mapped += area;
+      districts.set(id, district);
+    }
+    for (const district of districts.values()) {
+      checkArea(district.mapped, district.target, district.basins.size + 1);
+      targetAreaKm2 += district.target;
     }
   }
-  const targetAreaKm2 = [...districts.values()].reduce((sum, area) => sum + area, 0);
-  if (!targetAreaKm2) throw new Error("Missing regional coverage weights");
-  // The crosswalk stores each area to four decimal places in km².
-  if (basinId === null && usableArea - targetAreaKm2 > (records.length + districts.size) * 0.00005) {
-    throw new RangeError("Overlaps exceed target area");
-  }
-  const coverage = clamp(usableArea / targetAreaKm2 * 100, 0, 100);
+  if (!targetAreaKm2 || !Number.isFinite(targetAreaKm2)) throw new Error("Missing regional coverage weights");
   const profile = excluded.size && usableArea && options?.districtProfiles
     ? usableProfile(records, options.districtProfiles, excluded, usableArea) : null;
   const metrics = valid.length ? aggregatePredictions(valid, { ...options, ...profile, targetAreaKm2 })
-    : { basinCount: 0, coverageAreaKm2: 0, completeness: 0, dwdNfkCoveragePct: 0, dwdNfkPct: null };
-  if (excluded.size) {
-    metrics.quarantine = [...excluded.values()];
-    metrics.targetAreaKm2 = targetAreaKm2;
-    metrics.effectiveCoveragePct = coverage;
-  }
+    : { basinCount: 0, coverageAreaKm2: 0, targetAreaKm2, effectiveCoveragePct: 0, completeness: 0,
+      dwdNfkCoveragePct: 0, dwdNfkCoverageRawPct: 0, dwdNfkPct: null, dwdNfkExclusion: "missing", dwdNfkField: null,
+      dwdObservedStationCount: 0, dwdObservedCoveragePct: 0 };
+  if (excluded.size) metrics.quarantine = [...excluded.values()];
+  const coverage = metrics.effectiveCoveragePct;
   metrics.spatialCoverage = displayCoverage(coverage, 50);
   metrics.available = coverage >= 50 && weightedAverage(valid, "completeness") >= 85;
   if (!metrics.available) {
@@ -405,6 +417,13 @@ export function aggregatePredictions(predictions, {
   if (predictions.some((prediction) => PREDICTION_FIELDS.some((key) => !Number.isFinite(prediction[key])) || prediction.area <= 0)) {
     throw new TypeError("Basin predictions must contain finite live values and positive overlap weights");
   }
+  const overlap = predictions.reduce((sum, item) => sum + item.area, 0);
+  if (targetAreaKm2 === undefined) targetAreaKm2 = overlap;
+  // At most one rounded overlap and one rounded district area per row.
+  checkArea(overlap, targetAreaKm2, predictions.length * 2);
+  if (predictions.some(item => item.completeness < 0 || item.completeness > 100)) {
+    throw new RangeError("Input completeness must be a percentage");
+  }
   if (!Object.hasOwn(FIELD_CONTEXTS.crops, crop)) throw new RangeError(`Unknown crop profile: ${crop}`);
   if (!Object.hasOwn(FIELD_CONTEXTS.stages, stage)) throw new RangeError(`Unknown crop stage: ${stage}`);
   if (!Object.hasOwn(FIELD_CONTEXTS.soils, soil)) throw new RangeError(`Unknown soil profile: ${soil}`);
@@ -427,7 +446,9 @@ export function aggregatePredictions(predictions, {
 
   const metrics = {
     basinCount: new Set(predictions.map((item) => item.id)).size,
-    coverageAreaKm2: round(predictions.reduce((sum, item) => sum + item.area, 0), 1),
+    coverageAreaKm2: round(overlap, 1),
+    targetAreaKm2,
+    effectiveCoveragePct: clamp(overlap / targetAreaKm2 * 100, 0, 100),
     tmaxC: round(Math.max(...predictions.map((item) => item.tmaxC)), 1),
     tminC: round(weightedAverage(predictions, "tminC"), 1),
     apparentMaxC: round(Math.max(...predictions.map((item) => item.apparentMaxC)), 1),
@@ -439,7 +460,7 @@ export function aggregatePredictions(predictions, {
     waterBalance3dMm: round(weightedAverage(predictions, "waterBalance3dMm"), 1),
     heatPersistenceDays: round(Math.max(...predictions.map((item) => item.heatPersistenceDays))),
     dryPersistenceDays: round(weightedAverage(predictions, "dryPersistenceDays")),
-    completeness: round(weightedAverage(predictions, "completeness")),
+    completeness: displayCoverage(weightedAverage(predictions, "completeness"), 85),
     heatScore: round(weightedAverage(predictions, "heatScore")),
     dryStressScore: round(weightedAverage(predictions, "dryStressScore")),
     wetStressScore: round(weightedAverage(predictions, "wetStressScore")),
@@ -476,17 +497,45 @@ export function aggregatePredictions(predictions, {
     gardenSeasonLabel: gardenSeason.label
   };
   for (const field of OPTIONAL_PREDICTION_FIELDS) {
+    if (field === "ensembleMemberCount" || field.endsWith("SdC") || field.endsWith("SdMm")) continue;
     const value = weightedAverageOptional(predictions, field);
     metrics[field] = optionalNumber(value, field.includes("Smi") ? 3 : field.includes("Spread") ? 2 : 1);
   }
-  const stationDistances = predictions
+  // Fallback can choose a different ensemble per basin. Only physical
+  // quantities have an area mean. Keep both SDs on the same set of rows.
+  const ensembles = predictions.filter(item => Number.isInteger(item.ensembleMemberCount)
+    && item.ensembleMemberCount > 0
+    && [item.ensemblePeakHourTemperatureSdC, item.ensembleMaxHourlyPrecipitationSdMm]
+      .every(value => Number.isFinite(value) && value >= 0));
+  for (const field of ["ensemblePeakHourTemperatureSdC", "ensembleMaxHourlyPrecipitationSdMm"]) {
+    metrics[field] = optionalNumber(weightedAverageOptional(ensembles, field), 1);
+  }
+  const sources = new Map();
+  for (const { ensembleModel: model, ensembleMemberCount: members } of ensembles) {
+    sources.set(JSON.stringify([model, members]), { model: model || null, members });
+  }
+  const profiles = [...sources.values()].sort((a, b) => a.members - b.members
+    || (a.model || "").localeCompare(b.model || "", "en"));
+  metrics.ensembleModel = profiles.length === 1 ? profiles[0].model : null;
+  metrics.ensembleMemberCount = profiles.length === 1 ? profiles[0].members : null;
+  if (profiles.length > 1) metrics.ensembleSources = profiles;
+  // The maximum-temperature comparison and the latest network reading are
+  // separate signals. A newer, distant station without a daily pair must not
+  // alter the comparison's timestamp, distance or observation period.
+  const observedPairs = predictions.filter(item => Number.isFinite(item.dwdObservedTmaxC));
+  const stationRows = observedPairs.length ? observedPairs : predictions;
+  const stationDistances = stationRows
     .map((prediction) => prediction.dwdStationDistanceKm)
     .filter(Number.isFinite);
   metrics.dwdStationMaxDistanceKm = stationDistances.length
     ? round(Math.max(...stationDistances), 1)
     : null;
-  const observedPairs = predictions.filter((prediction) => Number.isFinite(prediction.dwdObservedTmaxC));
-  const latestTemperatures = predictions.map((prediction) => prediction.dwdLatestTemperatureC).filter(Number.isFinite);
+  metrics.dwdStationDistanceKm = optionalNumber(weightedAverageOptional(stationRows, "dwdStationDistanceKm"), 1);
+  metrics.dwdStationName = stationRows.find(item => item.dwdStationName)?.dwdStationName || null;
+  metrics.dwdObservedStationCount = new Set(observedPairs.map(item => item.dwdStationId).filter(Boolean)).size;
+  metrics.dwdObservedCoveragePct = weightedCoverage(predictions, "dwdObservedTmaxC", targetAreaKm2);
+  metrics.dwdObservationKind = null;
+  metrics.dwdObservedAt = null;
   if (observedPairs.length) {
     const observedArea = observedPairs.reduce((sum, prediction) => sum + prediction.area, 0);
     const areaWeighted = (valueFor) => observedPairs.reduce(
@@ -500,24 +549,32 @@ export function aggregatePredictions(predictions, {
     metrics.temperatureValidationMaeC = round(areaWeighted(
       (prediction) => Math.abs(prediction.tmaxC - prediction.dwdObservedTmaxC)
     ), 1);
-    metrics.dwdObservedStationCount = new Set(
-      observedPairs.map((prediction) => prediction.dwdStationId).filter(Boolean)
-    ).size;
+    if (observedPairs.every(item => item.dwdObservationKind === "complete-day")) {
+      metrics.dwdObservationKind = "complete-day";
+    } else if (observedPairs.some(item => item.dwdObservationKind === "day-so-far")) {
+      metrics.dwdObservationKind = "day-so-far";
+    }
+    for (const { dwdObservedAt } of observedPairs) {
+      if (Number.isFinite(Date.parse(dwdObservedAt)) &&
+          (!metrics.dwdObservedAt || Date.parse(dwdObservedAt) > Date.parse(metrics.dwdObservedAt))) {
+        metrics.dwdObservedAt = dwdObservedAt;
+      }
+    }
   }
-  if (latestTemperatures.length) metrics.dwdLatestTemperatureC = round(Math.max(...latestTemperatures), 1);
+  const warmest = predictions.reduce((max, item) => Number.isFinite(item.dwdLatestTemperatureC) &&
+    (!max || item.dwdLatestTemperatureC > max.dwdLatestTemperatureC) ? item : max, null);
+  metrics.dwdLatestTemperatureC = optionalNumber(warmest?.dwdLatestTemperatureC, 1);
+  metrics.dwdLatestTemperatureAt = Number.isFinite(Date.parse(warmest?.dwdObservedAt)) ? warmest.dwdObservedAt : null;
   metrics.rootDepthCm = rootDepthCm;
   metrics.waterProfileLabel = waterProfile.waterProfileLabel;
   metrics.waterProfileExact = audience === "gardeners" ? false : waterProfile.exactWaterProfile;
   const selectedDwdNfkField = `${waterProfile.fieldPrefix}${rootDepthCm}Pct`;
   const nfkCoverage = weightedCoverage(predictions, selectedDwdNfkField, targetAreaKm2);
+  metrics.dwdNfkField = selectedDwdNfkField;
+  metrics.dwdNfkCoverageRawPct = nfkCoverage;
   metrics.dwdNfkCoveragePct = displayCoverage(nfkCoverage, 85);
+  metrics.dwdNfkExclusion = nfkCoverage === 0 ? "missing" : nfkCoverage < 85 ? "coverage" : null;
   metrics.dwdNfkPct = nfkCoverage >= 85 ? metrics[selectedDwdNfkField] : null;
-  metrics.ensembleModel = predictions.find((prediction) => prediction.ensembleModel)?.ensembleModel || null;
-  metrics.dwdObservationKind = observedPairs.length && observedPairs.every(
-    (prediction) => prediction.dwdObservationKind === "complete-day"
-  ) ? "complete-day" : predictions.find((prediction) => prediction.dwdObservationKind)?.dwdObservationKind || null;
-  metrics.dwdStationName = predictions.find((prediction) => prediction.dwdStationName)?.dwdStationName || null;
-  metrics.dwdObservedAt = predictions.map((prediction) => prediction.dwdObservedAt).filter(Boolean).sort().at(-1) || null;
   const dryAdjustment = audience === "gardeners"
     ? gardenSettingProfile.dryAdjustment + gardenSoilProfile.dryAdjustment
     : audience === "farmers" ? soilProfile.dryAdjustment : 0;
@@ -576,297 +633,48 @@ export function fillColor(score) {
   return "#6f9f99";
 }
 
-export function evidenceConfidence(metrics) {
-  if (metrics.quarantine?.length) {
-    return { label: "Partial coverage", className: "partial", score: null,
-      reason: "Suspect basin observations excluded from the selected date" };
-  }
-  let score = 0.55 * clamp(metrics.completeness ?? 0, 0, 100) +
-    0.25 * clamp(metrics.spatialCoverage ?? 100, 0, 100) +
-    20;
-  const reasons = [];
-  if (Number.isFinite(metrics.ensemblePeakHourTemperatureSdC)) {
-    score -= 0.22 * normalized(metrics.ensemblePeakHourTemperatureSdC, 0.8, 4.5);
-    score -= 0.10 * normalized(metrics.ensembleMaxHourlyPrecipitationSdMm, 0.5, 8);
-    reasons.push(`${metrics.ensembleMemberCount || "ICON"}-member standard deviations included`);
-  } else {
-    reasons.push("no ensemble dispersion for this date");
-  }
-  if (Number.isFinite(metrics.temperatureValidationMaeC)) {
-    if (metrics.dwdObservationKind === "complete-day") {
-      score -= 0.18 * normalized(metrics.temperatureValidationMaeC, 1, 6);
-      reasons.push(`${metrics.dwdObservedStationCount || 1} DWD temperature station${metrics.dwdObservedStationCount === 1 ? "" : "s"} validated`);
-    } else {
-      score -= 8;
-      reasons.push("provisional DWD day-so-far check");
-    }
-  } else if (!Number.isFinite(metrics.ensemblePeakHourTemperatureSdC)) {
-    score -= 18;
-    reasons.push("no matched temperature observation");
-  }
-  const stationDistance = metrics.dwdStationMaxDistanceKm ?? metrics.dwdStationDistanceKm;
-  if (Number.isFinite(stationDistance) && stationDistance > 35) {
-    score -= Math.min(12, (stationDistance - 35) * 0.25);
-    reasons.push("some matched temperature stations are not local");
-  }
-  score = round(clamp(score, 0, 100));
-  if (score >= 78) return { label: "Stronger evidence", className: "strong", score, reason: reasons.join("; ") };
-  if (score >= 58) return { label: "Moderate evidence", className: "moderate", score, reason: reasons.join("; ") };
-  return { label: "Limited evidence", className: "limited", score, reason: reasons.join("; ") };
-}
+// Coverage, observation matching and forecast spread answer different questions.
+// Only a paired daily maximum can support a temperature comparison.
+export function evidenceConfidence(metrics, { dateKind } = {}) {
+  const mixed = metrics.ensembleSources?.length > 1;
+  const hasSpread = [metrics.ensemblePeakHourTemperatureSdC, metrics.ensembleMaxHourlyPrecipitationSdMm]
+    .every(value => Number.isFinite(value) && value >= 0) && (mixed || metrics.ensembleMemberCount > 0);
+  const future = dateKind === "future";
+  const paired = !future && Number.isFinite(metrics.temperatureValidationMaeC)
+    && Number.isFinite(metrics.dwdObservedTmaxC) && metrics.dwdObservedStationCount > 0;
+  const complete = paired && metrics.dwdObservationKind === "complete-day";
+  const comparison = complete ? "matched" : paired ? "preliminary"
+    : future || (!dateKind && hasSpread) ? "forecast" : "unmatched";
+  const className = metrics.available === false ? "unavailable"
+    : metrics.quarantine?.length ? "partial" : comparison;
+  const label = {
+    unavailable: "Insufficient coverage", partial: "Partial coverage", matched: "Matched observations",
+    preliminary: "Preliminary check", forecast: "Forecast", unmatched: "Validation unavailable"
+  }[className];
+  const reasons = [complete ? "daily maximum temperature validated against matched stations"
+    : paired ? "provisional temperature comparison for an incomplete day"
+    : future ? "forecast date has no subsequent observations yet" : "no matched temperature observation"];
+  reasons.push(hasSpread ? mixed ? "area-weighted local standard deviations from multiple ensembles"
+    : `${metrics.ensembleMemberCount}-member standard deviations included`
+    : "no complete ensemble dispersion for this date");
+  if (metrics.quarantine?.length) reasons.push("suspect basin observations excluded");
 
-function officialCheck(options) {
-  const heat = options?.heatWarningCount > 0;
-  const rain = options?.rainWarningCount > 0;
-  if (heat && rain) return "Active DWD heat and rain warnings are present; open the official warning details before acting.";
-  if (heat) return "An active DWD heat warning is present; open the official warning details before acting.";
-  if (rain) return "An active DWD rain warning is present; open the official warning details and the state flood portal before acting.";
-  return "Check the current DWD warning service and, for runoff or river concerns, the responsible state flood portal.";
-}
-
-export function actionsFor(metrics, audience, options = {}) {
-  const peakWindow = metrics.apparentMaxC >= 32 ? "11:00-18:00" : "12:00-17:00";
-  const heatBand = severity(metrics.heatScore);
-  const dryBand = severity(metrics.dryStressScore);
-  const wetBand = severity(metrics.wetStressScore);
-  const actions = [];
-  const nfkStatus = Number.isFinite(metrics.dwdNfkPct)
-    ? metrics.dwdNfkPct < 30
-      ? `${metrics.dwdNfkPct}% nFK: DWD modelled plant water stress range`
-      : metrics.dwdNfkPct < 50
-        ? `${metrics.dwdNfkPct}% nFK: DWD modelled water-limitation range`
-        : metrics.dwdNfkPct > 100
-          ? `${metrics.dwdNfkPct}% nFK: high local profile saturation`
-          : `${metrics.dwdNfkPct}% nFK`
-    : "DWD crop-specific nFK unavailable at this location";
-
-  if (audience === "farmers") {
-    const stageBasis = metrics.stageAuto
-      ? `${metrics.stageLabel || "growth stage"}, estimated from the selected date`
-      : `${metrics.stageLabel || "growth stage"}, selected manually`;
-    actions.push(action(
-      "Verify",
-      `Check representative fields for ${metrics.cropLabel || "the selected crop"} at root depth before changing operations. ` +
-      `${nfkStatus}; compare it with field measurements, recent rainfall, ${stageBasis}, and local water rules. ` +
-      `${metrics.cropWaterProfileExact ? "The plant-water profile matches the selected DWD crop." : `The water baseline is a ${metrics.cropWaterProfileLabel} proxy.`}`
-    ));
-    if (metrics.farmGoal === "overview") {
-      actions.push(action(
-        "Overall field focus",
-        "Review dry stress, excess-water stress, heat, and the crop stage together. Inspect the field condition least likely to be represented by the regional average before changing operations.",
-        true
-      ));
-    } else if (metrics.farmGoal === "irrigation") {
-      actions.push(action(
-        "Irrigation focus",
-        metrics.precipitationMm >= 8 && metrics.dryStressScore < 75
-          ? `About ${metrics.precipitationMm} mm of forecast rain may change the field balance. Recheck measured root-zone moisture after the event before scheduling irrigation.`
-          : `Compare the ${metrics.rootDepthCm} cm modelled root-zone signal with representative field measurements, crop condition, expected rain, system capacity, and the farm's calibrated trigger; HeatLens does not calculate an application depth.`,
-        true
-      ));
-    } else if (metrics.farmGoal === "fieldAccess") {
-      actions.push(action(
-        "Access focus",
-        metrics.wetStressScore >= 35
-          ? "Inspect headlands, low spots, wheelings, and poorly drained soil before traffic; postpone entry where rutting, compaction, erosion, or unsafe access is likely."
-          : "No strong regional saturation signal stands out, but verify low spots, headlands, and the least-drained soil before machinery access.",
-        true
-      ));
-    } else if (metrics.farmGoal === "workTiming") {
-      actions.push(action(
-        "Work timing",
-        metrics.heatScore >= 35
-          ? `Move strenuous work outside ${peakWindow} where feasible, plan water, shade, breaks, and check livestock cooling and drinking-water capacity.`
-          : "No strong heat signal stands out; still check the local hourly forecast, worker exposure, and livestock conditions before fixing the work window.",
-        true
-      ));
+  // Preserve the internal diagnostic for comparisons with older runs. Never
+  // promote it to a confidence label or interpret it as a probability.
+  let score = null;
+  if ((hasSpread || paired) && className !== "partial" && className !== "unavailable") {
+    let value = 0.55 * clamp(metrics.completeness ?? 0, 0, 100)
+      + 0.25 * clamp(metrics.spatialCoverage ?? 100, 0, 100) + 20;
+    if (hasSpread) {
+      value -= 0.22 * normalized(metrics.ensemblePeakHourTemperatureSdC, 0.8, 4.5);
+      value -= 0.10 * normalized(metrics.ensembleMaxHourlyPrecipitationSdMm, 0.5, 8);
     }
-    if (metrics.dryStressScore >= 35) {
-      actions.push(action(
-        dryBand.label,
-        metrics.dryStressScore >= 75
-          ? "Escalate to field-by-field review: prioritise critical crop stages and shallow or light soils, check root-zone depletion and irrigation-system capacity, verify water availability and restrictions, and obtain agronomic confirmation before any major intervention."
-          : metrics.dryStressScore >= 55
-            ? "Prioritise vulnerable crop stages and shallow or light soils for inspection; compare UFZ SMI, DWD nFK, a measured root-zone profile, and a locally calibrated irrigation trigger before scheduling."
-            : "Track soil moisture and crop symptoms more often; prepare an irrigation check when measured nFK approaches the local trigger, but do not infer an application volume from this index."
-      ));
+    if (paired) {
+      value -= complete ? 0.18 * normalized(metrics.temperatureValidationMaeC, 1, 6) : 8;
+      const distance = metrics.dwdStationMaxDistanceKm ?? metrics.dwdStationDistanceKm;
+      if (Number.isFinite(distance) && distance > 35) value -= Math.min(12, (distance - 35) * 0.25);
     }
-    if (metrics.wetStressScore >= 35) {
-      actions.push(action(
-        wetBand.label,
-        metrics.wetStressScore >= 75
-          ? "Keep heavy machinery off saturated or flooded fields, prioritise people and livestock safety, activate the farm flood checklist, and use official flood information before access or drainage decisions."
-          : metrics.wetStressScore >= 55
-            ? "Postpone traffic on saturated or plastic soils where feasible, inspect drainage outlets and erosion paths safely, and scout waterlogging-related crop and disease symptoms."
-            : "Inspect low-lying and poorly drained fields before machinery access; review drainage, compaction, erosion, and disease exposure."
-      ));
-    }
-    if (metrics.heatScore >= 35) {
-      actions.push(action(
-        heatBand.label,
-        `Review heat-sensitive crop stages, livestock water and shade, worker exposure, and time strenuous work outside ${peakWindow}.`
-      ));
-    }
-    const safetyGate = action(
-      "Do not automate",
-      "Do not change harvest timing, irrigation volume, pesticide use, or another costly irreversible operation from this screening index alone; obtain agronomic and local forecast confirmation."
-    );
-    return {
-      actions: [...actions.slice(0, 4), safetyGate],
-      dominantHazard: metrics.wetStressScore > metrics.dryStressScore ? "excess water" : "dry stress",
-      policyVersion: RECOMMENDATION_POLICY_VERSION,
-      note: "Farm guidance is a staged monitoring checklist. Field observations, crop and soil parameters, official forecasts, water rules, labels, and qualified advice remain decisive."
-    };
+    score = round(clamp(value, 0, 100));
   }
-
-  if (audience === "gardeners") {
-    const plant = metrics.plantLabel || "the selected plants";
-    const setting = metrics.gardenSettingLabel || "the selected growing place";
-    const checkDepth = metrics.plantCheckDepthCm || 10;
-    actions.push(action(
-      "Check locally",
-      `For ${plant} in ${setting.toLowerCase()}, check the growing medium and plant condition before acting. ` +
-      `The map describes the surrounding area; a pot, raised bed, wall shadow, and individual root ball can differ sharply.`
-    ));
-
-    const wateringText = (() => {
-      if (metrics.wetStressScore >= 55) {
-        return "Pause routine watering. Empty standing water from containers where appropriate, keep drainage holes open, and wait until the root area has drained before checking again.";
-      }
-      if (metrics.precipitationMm >= 8 && metrics.dryStressScore < 75) {
-        return `Around ${metrics.precipitationMm} mm of rain is forecast. Delay routine watering, then check whether the rain reached the root area; plants under eaves may still be dry.`;
-      }
-      if (metrics.plant === "seasonalFlowers" || metrics.gardenSetting === "container") {
-        return `Check potting mix about 2-3 cm below the surface and use pot weight or visible wilt as a second clue. If it is dry, water the root area in the cooler morning and let excess water drain.`;
-      }
-      if (metrics.plant === "newlyPlantedWoody") {
-        return `Check both the original root ball and nearby soil to about ${checkDepth} cm. Newly planted woody plants need priority during dry spells; wet the root zone slowly and recheck rather than following a fixed calendar.`;
-      }
-      if (metrics.plant === "establishedWoody") {
-        return `Do not react to a dry surface alone. Check to about ${checkDepth} cm and look for persistent stress; established woody plants usually need priority only during prolonged drought.`;
-      }
-      if (metrics.plant === "droughtTolerant") {
-        return `Let the upper soil dry between checks and verify conditions to about ${checkDepth} cm. Avoid routine watering from the map signal alone, because persistently wet roots can be the greater risk.`;
-      }
-      return `Check soil to about ${checkDepth} cm and look for persistent morning wilt. If the root area is dry, water in the cooler morning and recheck before repeating.`;
-    })();
-    const heatText = metrics.heatScore >= 35
-      ? metrics.gardenSetting === "container"
-        ? `With a feels-like peak near ${metrics.apparentMaxC} °C, move vulnerable containers out of harsh afternoon sun where practical, shade the pot itself, and check moisture in the morning.`
-        : `With a feels-like peak near ${metrics.apparentMaxC} °C, protect newly planted or visibly stressed plants from harsh afternoon exposure where practical and avoid pruning or transplanting during peak heat.`
-      : "No strong heat signal stands out; keep the normal local check and avoid adding water solely because the top surface looks dry.";
-    const wetText = metrics.wetStressScore >= 35 || metrics.gardenGoal === "waterlogging"
-      ? metrics.gardenSoil === "poorDrainage"
-        ? "Inspect low spots and the root area for prolonged saturation. Keep off soft soil, clear only safely accessible drainage paths, and move vulnerable containers out of standing water."
-        : "Check saucers, containers, low spots, and slowly drained beds. Delay watering and avoid walking on saturated soil until it has drained."
-      : null;
-    const seasonalText = metrics.gardenSeason === "dormant"
-      ? "This date falls in the winter or dormant season. Reduce routine watering frequency and act only after checking moisture, frost, drainage, and the needs of evergreen or sheltered plants."
-      : metrics.gardenSeason === "summerStress"
-        ? `This date falls in the main heat and water-demand season. With modelled ET0 near ${metrics.et0Mm} mm/day, check vulnerable plants more often, but use the plant and root-zone check rather than a fixed schedule.`
-        : `This date falls in the ${metrics.gardenSeasonLabel}. Give newly planted material priority and keep changes gradual while roots establish or recover.`;
-    const focusedKey = metrics.gardenGoal === "overview" ? "season" : metrics.gardenGoal;
-    const tailored = {
-      watering: action("Watering check", wateringText, focusedKey === "watering"),
-      heatProtection: action("Heat protection", heatText, focusedKey === "heatProtection"),
-      waterlogging: wetText ? action("Drainage check", wetText, focusedKey === "waterlogging") : null,
-      season: action("Overall plant focus", seasonalText, focusedKey === "season")
-    };
-    const goalOrder = {
-      overview: ["season", "watering", "heatProtection", "waterlogging"],
-      watering: ["watering", "season", "heatProtection", "waterlogging"],
-      heatProtection: ["heatProtection", "watering", "season", "waterlogging"],
-      waterlogging: ["waterlogging", "watering", "season", "heatProtection"]
-    };
-    for (const key of goalOrder[metrics.gardenGoal] || goalOrder.overview) {
-      if (tailored[key]) actions.push(tailored[key]);
-    }
-    const official = action("Official check", officialCheck(options));
-    return {
-      actions: [...actions.slice(0, 4), official],
-      dominantHazard: metrics.wetStressScore > Math.max(metrics.dryStressScore, metrics.heatScore)
-        ? "excess water" : metrics.dryStressScore > metrics.heatScore ? "dry stress" : "heat",
-      policyVersion: RECOMMENDATION_POLICY_VERSION,
-      note: "Garden guidance translates regional weather and soil-water signals into observation-led checks. Plant condition, pot or bed moisture, drainage, local restrictions, and product labels remain decisive."
-    };
-  }
-
-  if (audience === "municipal") {
-    actions.push(action("Official check", officialCheck(options)));
-    if (metrics.heatScore >= 35) {
-      actions.push(action(
-        heatBand.label,
-        `Review heat-plan triggers, vulnerable-person outreach, care facilities, cool spaces, drinking water, and outdoor-work arrangements for the ${peakWindow} modelled peak.`
-      ));
-    }
-    if (metrics.wetStressScore >= 35) {
-      actions.push(action(
-        wetBand.label,
-        metrics.wetStressScore >= 75
-          ? "Escalate to the responsible authority: verify official flood and rain warnings, live gauges and local sensors; only authorised teams may decide road closures, pumping, evacuation, or emergency deployment."
-          : metrics.wetStressScore >= 55
-            ? "Inspect known drainage and underpass hotspots, clear operationally safe inlets, verify pumps and duty rosters, and coordinate road or field-access readiness."
-            : "Review drainage hotspots, saturated green spaces, construction sites, erosion paths, and on-call capacity before heavier rainfall."
-      ));
-    }
-    if (metrics.dryStressScore >= 35) {
-      actions.push(action(
-        dryBand.label,
-        metrics.dryStressScore >= 75
-          ? "Escalate water-continuity, young-tree, critical-green-space, and fire-readiness checks; only the responsible authority may activate restrictions or supply measures."
-          : metrics.dryStressScore >= 55
-            ? "Prioritise young trees and critical public planting using measured soil checks; review watering restrictions, fire-weather context, and water availability."
-            : "Increase measured checks for young trees and heat-sensitive public planting; review leaks, planned watering, and local water rules."
-      ));
-    }
-    actions.push(action(
-      "Activation gate",
-      "Use observations, DWD or BBK warnings, state flood information, local thresholds, staffing, and the responsible authority before activating a response."
-    ));
-    return {
-      actions: actions.slice(0, 5),
-      dominantHazard: "multi-hazard readiness",
-      policyVersion: RECOMMENDATION_POLICY_VERSION,
-      note: "HeatLens orders preparedness checks; it does not issue an official warning or activate a municipal response."
-    };
-  }
-
-  if (metrics.heatScore >= 35) {
-    actions.push(action(
-      heatBand.label,
-      metrics.heatScore >= 55
-        ? `Move strenuous outdoor activity outside ${peakWindow}, use shade or a cool indoor place, drink regularly, and check on heat-sensitive people.`
-        : `Prefer cooler morning or evening hours for strenuous activity and keep water, shade, and a cooler indoor option available.`
-    ));
-  } else {
-    actions.push(action("Plan", `Check the daily peak before longer outdoor activity; the modelled warmer window is ${peakWindow}.`));
-  }
-  if (metrics.dryStressScore >= 35) {
-    actions.push(action(
-      dryBand.label,
-      metrics.dryStressScore >= 75
-        ? "Prioritise newly planted and shallow-rooted plants, reduce non-essential water use, and follow local watering or fire restrictions; check the root zone before any watering."
-        : metrics.dryStressScore >= 55
-          ? "Check the root zone before watering sensitive plants; water early or late only where needed, reduce evaporation, and follow local restrictions."
-          : "Check soil moisture a finger-depth below the surface before watering; delay routine watering when the root zone is still moist."
-    ));
-  }
-  if (metrics.wetStressScore >= 35) {
-    actions.push(action(
-      wetBand.label,
-      metrics.wetStressScore >= 75
-        ? "Follow official flood instructions, do not enter floodwater or flooded underground spaces, and keep away from fast water and electrical hazards."
-        : metrics.wetStressScore >= 55
-          ? "Avoid flooded paths and underpasses, keep away from fast water, check cellar or balcony drains only when safe, and follow local flood instructions."
-          : "Delay routine watering, inspect pots and safely accessible drains for standing water, and avoid compacting saturated garden soil."
-    ));
-  }
-  actions.push(action("Official check", officialCheck(options)));
-  return {
-    actions: actions.slice(0, 4),
-    dominantHazard: metrics.heatScore >= Math.max(metrics.dryStressScore, metrics.wetStressScore)
-      ? "heat" : metrics.wetStressScore > metrics.dryStressScore ? "excess water" : "dry stress",
-    policyVersion: RECOMMENDATION_POLICY_VERSION,
-    note: "Resident guidance is limited to low-regret actions. Official DWD, health, civil-protection, and local flood instructions take precedence."
-  };
+  return { className, comparison, label, hasSpread, score, reason: reasons.join(". ") };
 }

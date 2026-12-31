@@ -11,8 +11,8 @@ let manifest;
 const pageErrors = new WeakMap();
 
 test.beforeAll(async () => {
-  // CI builds assets before this suite. Local serving only builds them when the
-  // manifest is absent; an existing preview snapshot is never overwritten here.
+  // CI builds the same model and weather before this suite. The preview
+  // server checks that complete set of assets before opening its port.
   manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 });
 
@@ -71,6 +71,44 @@ async function expectAppropriateGuidance(page) {
     await expect(page.locator("#data-status-value")).toContainText(/out of date|stale/i);
   } else await expect(page.locator("#action-list li").first()).toBeVisible();
 }
+
+test("evidence and exported priorities agree across a deep link, both languages and both detail modes", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(manifest.generatedAt));
+  await page.goto("/heatwave-demo.html?lang=en&level=district&state=DE2&district=DE212&date=" + manifest.forecastDates[2]);
+  await ready(page);
+  await expect(page.locator("#region-title")).toContainText("München");
+  const actionIds = () => page.locator("#action-list li").evaluateAll(items => items.map(item => item.dataset.action));
+  async function checkExport() {
+    const download = page.waitForEvent("download");
+    await page.locator("#export-view").click();
+    const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
+    expect(saved.region.id).toBe("DE212");
+    expect(saved.evidence.status).toBe(await page.locator("#confidence-label").getAttribute("data-evidence"));
+    expect(saved.guidance.status).toBe(saved.model.guidanceStatus);
+    if (saved.guidance.status === "historical") {
+      expect(saved.guidance.actionIds).toEqual([]);
+      expect(await actionIds()).toEqual(["review.history", "review.compare"]);
+    } else expect(saved.guidance.actionIds).toEqual(await actionIds());
+    return saved;
+  }
+  const en = await checkExport();
+  await page.locator('[data-language="de"]').click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "de");
+  expect((await checkExport()).guidance).toEqual(en.guidance);
+  await openDisclosure(page, "#evidence-details");
+  await page.locator('[data-detail="technical"]').click();
+  expect((await checkExport()).guidance).toEqual(en.guidance);
+  await page.locator('[data-language="en"]').click();
+  expect((await checkExport()).guidance).toEqual(en.guidance);
+  await page.locator("#date-window button").nth(1).click();
+  await expect(page.locator("#action-list li").first()).toHaveAttribute("data-action", "review.history");
+  const past = await checkExport();
+  expect(past.model.guidanceStatus).toBe("historical");
+  if (!past.risk.metrics.dwdObservedStationCount) expect(past.evidence.temperatureComparison).toBe("unmatched");
+  await page.locator("#date-window button").nth(3).click();
+  await expect(page.locator("#confidence-label")).toHaveAttribute("data-evidence", /forecast|partial/);
+  expect((await checkExport()).evidence.temperatureComparison).toBe("forecast");
+});
 
 test("isolated days leave gaps and preserve warnings, unaffected dates and transparent exports", async ({ page }, testInfo) => {
   const raw = JSON.parse(await readFile(new URL("forecast.json", manifestPath), "utf8"));
@@ -276,7 +314,18 @@ test("the first source expiry or Berlin midnight pauses a future view before exp
   const snapshot = JSON.parse(await readFile(await (await download).path(), "utf8"));
   expect(snapshot.model.guidanceStatus).toBe("paused");
   expect(snapshot.model.sourceFreshness.stale).toBe(firstInvalid > sourceLimit);
+  expect(snapshot.model.dateChanged).toBe(firstInvalid >= midnight);
   expect(snapshot.model.forecastAnchor).toBe(manifest.forecastDates[2]);
+  if (firstInvalid === midnight && firstInvalid <= sourceLimit) {
+    await expect(page.locator("#decision-note")).toContainText("forecast day has changed in Berlin");
+    await page.locator('[data-language="de"]').click();
+    await expect(page.locator("#decision-note")).toContainText("Vorhersagetag gewechselt");
+    await openDisclosure(page, "#evidence-details");
+    await page.locator('[data-detail="technical"]').click();
+    await expect(page.locator("#decision-note")).toContainText("Vorhersagetag gewechselt");
+    await page.locator('[data-language="en"]').click();
+    await expect(page.locator("#decision-note")).toContainText("forecast day has changed in Berlin");
+  }
   await page.context().setOffline(false);
   await page.locator("#snapshot-update-check").click();
   await expect(page.locator("#snapshot-update-status")).toContainText("No newer snapshot");

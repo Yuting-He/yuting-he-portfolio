@@ -122,7 +122,7 @@ For the gardener lens, plant sensitivity, container/open-ground/rain-shadow expo
 
 ## Personalisation architecture
 
-Release `0.8.0` uses a deterministic guided-personalisation engine. This is the production choice for the public static demo because it has zero per-query inference cost, needs no secret key, works on ordinary mobile devices, is testable, and keeps consequential advice traceable to approved rules.
+The `0.9.0-evidence` model uses a deterministic set of personalisation rules. The browser computes them locally, and a reader can trace each action to the same policy across languages.
 
 The alternative language-model paths remain optional extensions:
 
@@ -136,7 +136,19 @@ Urban/rural exposure remains an explicit placeholder. This prevents the interfac
 
 ## Recommendation policy
 
-Recommendation policy `0.8.0` uses four internal screening bands: Low, Moderate, High, and Very high. These are not DWD warning levels.
+Recommendation policy `0.9.0` uses four internal screening bands from Low through Moderate and High to Very high. The bands belong to the screening index. DWD warnings are separate.
+
+The [shared policy](../heatwave-guidance.js) returns an ordered list of IDs, the selected focus, the leading signal and a priority reason. Both languages, detail modes and the export use this result. An unavailable district, expired source, Berlin day change or retrospective view suppresses current actions. A qualifying official warning takes priority. Otherwise local authorities check jurisdiction first and farm and garden views keep the user's task visible. A role-specific check also covers the leading signal when it differs from the selected task.
+
+Signals below 35 cannot lead. If all three are below 35, the default is a routine check. For scores at least 35 and within two points of the maximum, a fixed order for each audience breaks ties. These thresholds are design choices for screening. The [validation protocol](validation-protocol.md) sets out how to evaluate them.
+
+### Reading the evidence
+
+The interface distinguishes full-day station matches, preliminary matches, forecast days and unavailable comparisons. Quarantined rows produce an explicit partial-coverage state. A complete mapped area alone cannot supply an observation. A distant latest station reading cannot change the time or location of a matched daily pair. When fallback uses multiple ensembles, the technical view lists each model and its actual member count. Only the local standard deviations with both fields available contribute to the two dispersion averages.
+
+The [frozen coverage comparison](coverage.md) details the whole-area denominator, the raw 85% threshold and the fallback when the selected nFK profile lacks coverage. The [saved Munich case](../heatlens-case.html) illustrates the independent expiry rule.
+
+### Role checks
 
 Every audience receives a different sequence:
 

@@ -341,6 +341,28 @@ test("advice focus produces one visibly marked priority without changing the env
   assert.equal(new Set(gardenOutputs.map((item) => item.focus)).size, 4);
 });
 
+test("per-basin ensemble fallback preserves the two actual member counts and pairs dispersions", () => {
+  function member(model, count, area, temp, rain) {
+    return { ...buildLiveBasinPrediction(basin, mildDay), area, ensembleModel: model, ensembleMemberCount: count,
+      ensemblePeakHourTemperatureSdC: temp, ensembleMaxHourlyPrecipitationSdMm: rain };
+  }
+  const a = member("D2", 20, 2, 1, 4);
+  const b = member("Seamless", 40, 1, 4, 1);
+  const mixed = aggregatePredictions([a, b]);
+  assert.equal(mixed.ensembleModel, null);
+  assert.equal(mixed.ensembleMemberCount, null);
+  assert.deepEqual(mixed.ensembleSources, [{ model: "D2", members: 20 }, { model: "Seamless", members: 40 }]);
+  assert.deepEqual(aggregatePredictions([b, a]).ensembleSources, mixed.ensembleSources);
+  assert.equal(mixed.ensemblePeakHourTemperatureSdC, 2);
+  assert.equal(mixed.ensembleMaxHourlyPrecipitationSdMm, 3);
+  assert.equal(evidenceConfidence(mixed).hasSpread, true);
+  const split = aggregatePredictions([{ ...a, ensemblePeakHourTemperatureSdC: null },
+    { ...b, ensembleMaxHourlyPrecipitationSdMm: null }]);
+  assert.equal(evidenceConfidence(split).hasSpread, false);
+  assert.equal(split.ensemblePeakHourTemperatureSdC, null);
+  assert.equal(aggregatePredictions([a, a]).ensembleMemberCount, 20);
+});
+
 test("ensemble dispersion and observed validation produce an auditable evidence grade", () => {
   const future = aggregatePredictions([buildLiveBasinPrediction(basin, {
     ...mildDay,

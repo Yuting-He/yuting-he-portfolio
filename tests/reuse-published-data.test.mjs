@@ -4,15 +4,16 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { guardPublication, reusePublishedData } from "../scripts/reuse-published-data.mjs";
+import { MODEL_VERSION } from "../heatwave-model.js";
 
 const snapshot = JSON.parse(await readFile(new URL("../assets/live/forecast.json", import.meta.url), "utf8"));
 const now = Date.parse(snapshot.generatedAt) + 72 * 3_600_000;
 const newer = { ...snapshot, generatedAt: new Date(Date.parse(snapshot.generatedAt) + 1_000).toISOString() };
 const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
 
-function release(dataset = snapshot, snapshotId = "current") {
+function release(dataset = snapshot, snapshotId = "current", modelVersion = MODEL_VERSION) {
   const { generatedAt } = dataset;
-  const identity = { snapshotId, modelVersion: "1.0" };
+  const identity = { snapshotId, modelVersion };
   return {
     "build-info.json": { schema: "heatlens-site-build/v1", ...identity, snapshotGeneratedAt: generatedAt },
     "manifest.json": { schema: "heatlens-manifest/v1", ...identity, generatedAt,
@@ -170,6 +171,18 @@ test("the pre-deploy guard accepts rebuilt assets only with consistent public in
   assert.equal(report.status, "success");
   assert.equal(report.generatedAt, snapshot.generatedAt);
   await assert.rejects(guardPublication({ ...options, fetchImpl: serve(release(newer)) }), /rollback blocked/);
+  assert.equal((await readJson(options.reportPath)).status, "failed");
+});
+
+test("an older model may supply weather but cannot be the outgoing candidate, even with matching IDs", async (t) => {
+  const options = await fixture(t);
+  const files = release(snapshot, "previous", "0.8.1-local-coverage");
+  files["build-info.json"].commit = "new-code";
+  await writeRelease(options.siteDir, files, join(options.siteDir, "assets/live"));
+  const fetchImpl = serve(files);
+  assert.equal((await reusePublishedData({ ...options, fetchImpl })).origin, "published");
+  await assert.rejects(guardPublication({ ...options, fetchImpl, expectedCommit: "new-code",
+    expectedSnapshotId: "previous" }), /model version/i);
   assert.equal((await readJson(options.reportPath)).status, "failed");
 });
 

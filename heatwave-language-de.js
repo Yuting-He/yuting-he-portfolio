@@ -1,5 +1,5 @@
-import { evidenceConfidence, scoreForLayer, severity } from "./heatwave-model.js";
-import { profileLabel, severityLabel } from "./heatwave-i18n.js";
+import { actionsFor, evidenceConfidence, scoreForLayer, severity } from "./heatwave-model.js";
+import { confidenceLabel, severityLabel } from "./heatwave-i18n.js";
 
 const CONTEXT = Object.freeze({
   residents: {
@@ -126,23 +126,29 @@ function reviewRain(metrics) {
   return "Der Datenstand zeigte kein starkes Nässe-Signal; kurze Schauer können lokal abgewichen sein.";
 }
 
-function confidenceExplanation(metrics, stale) {
-  if (stale) return "Mindestens eine Datenquelle ist für aktuelle Handlungshinweise zu alt. Stattdessen aktuelle amtliche und lokale Informationen verwenden.";
-  if (metrics.quarantine?.length) return "Nur für einen Teil der Fläche liegen verwertbare Daten vor. Bedingungen vor Ort prüfen.";
-  const confidence = evidenceConfidence(metrics);
-  if (confidence.score >= 78) return "Die wichtigsten Eingangsdaten sind vollständig und die Prognosevarianten stimmen ausreichend überein. Innerhalb der ausgewählten Fläche sind dennoch lokale Unterschiede möglich.";
-  if (confidence.score >= 58) return "Die Grundlage eignet sich für Planungsprüfungen, einzelne Beobachtungen oder Prognosevarianten sind jedoch unsicherer. Wichtige Entscheidungen vor Ort bestätigen.";
-  return "Dies nur als frühes Signal behandeln. Vor einer Handlung sind lokale Beobachtungen und aktuelle amtliche Informationen besonders wichtig.";
+export function plainConfidenceLabelDe(metrics, options = {}) {
+  if (options.isRetrospective && !options.dateKind) return "Vergangenes Datum - nur zur Auswertung";
+  if (options.stale && !options.isRetrospective) return "Veraltete Daten - Maßnahmen pausiert";
+  return confidenceLabel("de", evidenceConfidence(metrics, options));
 }
 
-export function plainConfidenceLabelDe(metrics, { stale = false, isRetrospective = false } = {}) {
-  if (isRetrospective) return "Vergangenes Datum - nur zur Auswertung";
-  if (stale) return "Veraltete Daten - Maßnahmen pausiert";
-  if (metrics.quarantine?.length) return "Teilweise Abdeckung";
-  const confidence = evidenceConfidence(metrics);
-  if (confidence.score >= 78) return "Gute Planungsgrundlage";
-  if (confidence.score >= 58) return "Nützlich, mit Unsicherheit";
-  return "Frühes Signal - lokal prüfen";
+function pauseReason({ sourceStale, dateChanged }) {
+  if (sourceStale) return "Mindestens eine Datenquelle ist zu alt.";
+  if (dateChanged) return "In Berlin hat der Vorhersagetag gewechselt. Dieser Datenstand gehört zu einem anderen Tag.";
+  return "Dieser Datenstand ist für aktuelle Hinweise zu alt.";
+}
+
+function confidenceExplanation(metrics, dateKind) {
+  const { comparison, hasSpread } = evidenceConfidence(metrics, { dateKind });
+  const partial = metrics.quarantine?.length ? "Die Bewertung gilt nur für einen Teil der Fläche. " : "";
+  const explanation = {
+    forecast: hasSpread ? "Vorhersagen können voneinander abweichen. Ein Messvergleich für diesen Tag steht noch aus."
+      : "Für diese Vorhersage fehlen noch Messungen und Angaben zur Streuung.",
+    preliminary: "Die Messungen decken erst einen Teil des Tages ab. Das Tagesmaximum kann noch steigen.",
+    matched: "Stationen in der Umgebung ermöglichen einen Vergleich der Tageshöchsttemperatur. Boden und Niederschlag bleiben ungeprüft.",
+    unmatched: "Für diesen Tag fehlt eine passende Temperaturmessung. Das lokale Ergebnis bleibt ungeprüft."
+  };
+  return partial + explanation[comparison];
 }
 
 export function plainLanguageSummaryDe(metrics, audience, layer, {
@@ -159,7 +165,8 @@ export function plainLanguageSummaryDe(metrics, audience, layer, {
   return `${regionName} am ${dateLabel}: Aufmerksamkeitsstufe ${level} für ${concern}. Die folgenden Punkte zeigen, was als Nächstes geprüft werden sollte.`;
 }
 
-export function plainLanguageSignalsDe(metrics, audience, layer, { stale = false, isRetrospective = false } = {}) {
+export function plainLanguageSignalsDe(metrics, audience, layer, options = {}) {
+  const { stale, isRetrospective, dateKind } = options;
   const context = CONTEXT[audience] || CONTEXT.residents;
   const selectedLevel = severityLabel("de", severity(scoreForLayer(metrics, layer)));
   if (stale || isRetrospective) {
@@ -169,7 +176,7 @@ export function plainLanguageSignalsDe(metrics, audience, layer, { stale = false
       { label: "Hitze", text: reviewHeat(metrics) },
       { label: context.groundLabel, text: reviewGround(metrics, audience) },
       { label: "Regen und stehendes Wasser", text: reviewRain(metrics) },
-      { label: "Aussagesicherheit", text: isRetrospective ? "Diese Rekonstruktion verbindet Daten zum ausgewählten Datum. Mit archivierten amtlichen Informationen und dokumentierten lokalen Bedingungen vergleichen." : confidenceExplanation(metrics, true) }
+      { label: "Aussagesicherheit", text: isRetrospective ? confidenceExplanation(metrics, "past") : pauseReason(options) }
     ];
   }
   return [
@@ -177,7 +184,7 @@ export function plainLanguageSignalsDe(metrics, audience, layer, { stale = false
     { label: "Hitze", text: heatExplanation(metrics) },
     { label: context.groundLabel, text: groundExplanation(metrics, audience) },
     { label: "Regen und stehendes Wasser", text: rainExplanation(metrics) },
-    { label: "Aussagesicherheit", text: confidenceExplanation(metrics, stale) }
+    { label: "Aussagesicherheit", text: confidenceExplanation(metrics, dateKind) }
   ];
 }
 
@@ -198,115 +205,13 @@ export function plainActionCategoryDe(category) {
   return labels[category] || category;
 }
 
-function officialAdvice({ heatWarningCount = 0, rainWarningCount = 0 } = {}) {
-  if (heatWarningCount > 0 && rainWarningCount > 0) return "Für dieses Datum werden amtliche Hitze- und Regenwarnungen angezeigt. Vor einer Handlung die Details öffnen.";
-  if (heatWarningCount > 0) return "Für dieses Datum wird eine amtliche Hitzewarnung angezeigt. Vor einer Handlung die Details öffnen.";
-  if (rainWarningCount > 0) return "Für dieses Datum wird eine amtliche Regenwarnung angezeigt. Details und zuständige Hochwasserzentrale prüfen.";
-  return "Aktuelle amtliche Wetterwarnungen prüfen; bei möglichem Wasseraufstau oder steigenden Flüssen zusätzlich die zuständige Hochwasserzentrale nutzen.";
-}
-
-function action(category, text, focus = false) {
-  return { category, text, ...(focus ? { focus: true } : {}) };
-}
-
 export function plainActionsForDe(metrics, audience, options = {}) {
-  const heatLevel = severityLabel("de", severity(metrics.heatScore));
-  const dryLevel = severityLabel("de", severity(metrics.dryStressScore));
-  const wetLevel = severityLabel("de", severity(metrics.wetStressScore));
-  const actions = [];
-
-  if (audience === "farmers") {
-    const crop = profileLabel("de", "crops", metrics.crop, "ausgewählte Kultur");
-    const stage = profileLabel("de", "stages", metrics.stage, "Entwicklungsstadium");
-    actions.push(action("Vor Ort prüfen", `Mehrere repräsentative Stellen des Feldes für ${crop} prüfen: Feuchte im Wurzelraum, Kultursymptome und jüngsten Regen gemeinsam betrachten. Das Stadium ${stage} wurde ${metrics.stageAuto ? "aus dem Datum geschätzt" : "manuell gewählt"}.`));
-    const focusActions = {
-      overview: action("Gesamtprüfung", "Trockenen Boden, Vernässung, Hitze und Entwicklungsstadium gemeinsam betrachten. Vor Änderungen den Feldbereich prüfen, der vermutlich am wenigsten dem regionalen Mittel entspricht.", true),
-      irrigation: action("Bewässerung", metrics.precipitationMm >= 8 && metrics.dryStressScore < 75
-        ? "Erwarteter Regen kann die Feldbilanz verändern. Nach dem Regen den Wurzelraum erneut prüfen, bevor Bewässerung eingeplant wird."
-        : "Repräsentative Wurzelraummessungen, Kulturzustand, erwarteten Regen, Wasserverfügbarkeit und betriebliche Schwellenwerte vergleichen. Diese Ansicht berechnet keine Bewässerungsmenge.", true),
-      fieldAccess: action("Befahrbarkeit", metrics.wetStressScore >= 35
-        ? "Senken, Vorgewende, Fahrspuren und langsam entwässernde Böden vor dem Befahren prüfen. Bei Gefahr von Spurbildung, Verdichtung, Erosion oder unsicherem Zugang die Befahrung verschieben."
-        : "Kein starkes Nässe-Signal, dennoch Senken und die am schlechtesten entwässerte Teilfläche vor Maschineneinsatz prüfen.", true),
-      workTiming: action("Arbeitszeit", metrics.heatScore >= 35
-        ? "Anstrengende Arbeiten möglichst in kühlere Tageszeiten verlegen und Wasser, Schatten, Pausen sowie Tierkontrollen einplanen."
-        : "Lokale Stundenprognose, Belastung der Beschäftigten und Tierbedingungen prüfen, bevor das Arbeitsfenster festgelegt wird.", true)
-    };
-    actions.push(focusActions[metrics.farmGoal] || focusActions.overview);
-    if (metrics.dryStressScore >= 35) actions.push(action(`Trockenstress: ${dryLevel}`, metrics.dryStressScore >= 75
-      ? "Empfindliche Stadien sowie leichte und flachgründige Böden zuerst prüfen. Vor größeren Eingriffen Wasserverfügbarkeit, örtliche Regeln und qualifizierte Pflanzenbauberatung bestätigen."
-      : "Empfindliche Stadien und leichtere Böden zuerst prüfen. Feldmessungen und betriebliche Bewässerungsschwellen verwenden; HeatLens berechnet keine Wassermenge."));
-    if (metrics.wetStressScore >= 35) actions.push(action(`Nässestress: ${wetLevel}`, metrics.wetStressScore >= 75
-      ? "Schwere Maschinen von überfluteten oder vernässten Flächen fernhalten. Sicherheit von Menschen und Tieren priorisieren und amtliche Hochwasserinformationen nutzen."
-      : "Tiefe und schlecht entwässerte Feldbereiche vor Maschineneinsatz auf stehendes Wasser, Erosion, Bodenschäden und Krankheitssymptome prüfen."));
-    if (metrics.heatScore >= 35) actions.push(action(`Hitzestufe: ${heatLevel}`, "Hitzeempfindliche Kulturstadien, Wasser und Schatten für Tiere sowie die Belastung der Beschäftigten prüfen. Anstrengende Arbeiten möglichst in kühlere Tageszeiten legen."));
-    return [...actions.slice(0, 4), action("Menschliche Entscheidung erforderlich", "Erntezeitpunkt, Bewässerungsmenge, Pflanzenschutz oder andere kostenintensive Maßnahmen nicht allein anhand von HeatLens ändern. Bedingungen im Feld bestätigen und qualifizierte lokale Beratung einbeziehen.")];
-  }
-
-  if (audience === "gardeners") {
-    const plant = profileLabel("de", "plants", metrics.plant, "ausgewählte Pflanzen");
-    actions.push(action("Vor Ort prüfen", `${plant} am tatsächlichen Standort prüfen. Topf, Hochbeet, Regenschatten und einzelner Wurzelballen können deutlich trockener oder nasser als das Kartenumfeld sein.`));
-    const watering = action("Gießprüfung", metrics.wetStressScore >= 55
-      ? "Routinemäßiges Gießen pausieren, stehendes Wasser aus Gefäßen soweit sinnvoll entfernen und den Wurzelraum abtrocknen lassen, bevor erneut geprüft wird."
-      : metrics.precipitationMm >= 8 && metrics.dryStressScore < 75
-        ? "Nutzbarer Regen ist prognostiziert. Danach prüfen, ob er den Wurzelraum erreicht hat; unter Dachüberständen kann es weiterhin trocken sein."
-        : metrics.plant === "seasonalFlowers" || metrics.gardenSetting === "container"
-          ? "Wenige Zentimeter unter der Substratoberfläche prüfen und Topfgewicht oder sichtbares Welken als zweiten Hinweis nutzen. Bei trockenem Wurzelraum morgens gießen und überschüssiges Wasser ablaufen lassen."
-          : metrics.plant === "newlyPlantedWoody"
-            ? "Ursprünglichen Wurzelballen und angrenzenden Boden prüfen. Junge Gehölze bei Trockenheit priorisieren, den Wurzelraum langsam wässern und vor Wiederholung erneut kontrollieren."
-            : metrics.plant === "establishedWoody"
-              ? "Nicht allein auf eine trockene Oberfläche reagieren. Tiefer prüfen und auf anhaltenden Stress achten; etablierte Gehölze werden meist erst bei länger anhaltender Trockenheit prioritär."
-              : metrics.plant === "droughtTolerant"
-                ? "Die obere Bodenschicht zwischen Prüfungen abtrocknen lassen. Nicht allein wegen des Kartensignals routinemäßig gießen, da dauerhaft nasse Wurzeln das größere Risiko sein können."
-                : "Unterhalb der Oberfläche prüfen und auf Welken achten, das morgens bestehen bleibt. Bei trockenem Wurzelraum morgens gießen und vor Wiederholung erneut prüfen.");
-    const heat = action("Hitzeschutz", metrics.heatScore >= 35
-      ? metrics.gardenSetting === "container"
-        ? "Empfindliche Töpfe soweit praktikabel aus harter Nachmittagssonne nehmen, das Gefäß beschatten und die Feuchte morgens prüfen."
-        : "Neu gepflanzte oder sichtbar gestresste Pflanzen soweit praktikabel vor harter Nachmittagssonne schützen; während der Spitzenhitze weder stark schneiden noch umpflanzen."
-      : "Kein starkes Hitzesignal. Die normale lokale Prüfung beibehalten und nicht nur wegen trockener Oberfläche zusätzlich gießen.");
-    const wet = metrics.wetStressScore >= 35 || metrics.gardenGoal === "waterlogging"
-      ? action("Entwässerungsprüfung", "Untersetzer, Gefäße, Senken und langsam entwässernde Beete prüfen. Gießen verschieben und gesättigten Boden bis zur Entwässerung nicht betreten.")
-      : null;
-    const season = action("Saisonkontext", metrics.gardenSeason === "dormant"
-      ? "Winter- oder Ruhezeit: seltener gießen und erst nach Prüfung von Feuchte, Frost, Entwässerung sowie Bedarf immergrüner oder geschützter Pflanzen handeln."
-      : metrics.gardenSeason === "summerStress"
-        ? "Hauptzeit für Hitze und Wasserbedarf: empfindliche Pflanzen häufiger kontrollieren, aber Pflanzen- und Wurzelraumprüfung statt eines festen Kalenders verwenden."
-        : `Es ist die ${profileLabel("de", "gardenSeasons", metrics.gardenSeason, metrics.gardenSeasonLabel)}. Neu gepflanztes Material während Etablierung oder Erholung priorisieren.`);
-    const focusedKey = metrics.gardenGoal === "overview" ? "season" : metrics.gardenGoal;
-    const tailored = { watering, heatProtection: heat, waterlogging: wet, season };
-    Object.entries(tailored).forEach(([key, item]) => { if (item) item.focus = key === focusedKey; });
-    const order = { overview: ["season", "watering", "heatProtection", "waterlogging"], watering: ["watering", "season", "heatProtection", "waterlogging"], heatProtection: ["heatProtection", "watering", "season", "waterlogging"], waterlogging: ["waterlogging", "watering", "season", "heatProtection"] };
-    for (const key of order[metrics.gardenGoal] || order.overview) if (tailored[key]) actions.push(tailored[key]);
-    return [...actions.slice(0, 4), action("Amtliche Hinweise prüfen", officialAdvice(options))];
-  }
-
-  if (audience === "municipal") {
-    actions.push(action("Amtliche Hinweise prüfen", officialAdvice(options)));
-    if (metrics.heatScore >= 35) actions.push(action(`Hitzestufe: ${heatLevel}`, "Ansprache gefährdeter Personen, Pflegeeinrichtungen, kühle Räume, Trinkwasserangebote und Außenarbeiten für die heißeste Tagesphase prüfen."));
-    if (metrics.wetStressScore >= 35) actions.push(action(`Nässestress: ${wetLevel}`, metrics.wetStressScore >= 75
-      ? "Amtliche Warnungen, Pegel, lokale Sensoren, Unterführungen und Entwässerungsschwerpunkte verstärkt prüfen. Nur befugte Stellen entscheiden über Sperrungen, Pumpen, Evakuierungen oder Einsatzmaßnahmen."
-      : "Bekannte Entwässerungs- und Unterführungsschwerpunkte prüfen, sicher zugängliche Einläufe freihalten und Pumpen, Zufahrten sowie Personalverfügbarkeit kontrollieren."));
-    if (metrics.dryStressScore >= 35) actions.push(action(`Trockenstress: ${dryLevel}`, "Messgestützte Kontrollen für Jungbäume und wichtige öffentliche Pflanzungen priorisieren. Wasserverfügbarkeit, örtliche Regeln, Leckagen und Brandbedingungen prüfen."));
-    actions.push(action("Vor Aktivierung", "Aktuelle Beobachtungen, amtliche Warnungen, lokale Schwellenwerte, verfügbares Personal und die zuständige Behörde einbeziehen, bevor Maßnahmen aktiviert werden."));
-    return actions.slice(0, 5);
-  }
-
-  if (metrics.heatScore >= 35) actions.push(action(`Hitzestufe: ${heatLevel}`, metrics.heatScore >= 55
-    ? "Anstrengende Aktivitäten im Freien in kühlere Tageszeiten verlegen, Schatten oder kühle Innenräume nutzen, regelmäßig trinken und hitzeempfindliche Personen unterstützen."
-    : "Für anstrengende Aktivitäten möglichst kühlere Morgen- oder Abendstunden wählen und Wasser, Schatten sowie eine kühle Innenraumoption bereithalten."));
-  else actions.push(action("Vorausplanen", "Vor längeren Aktivitäten im Freien die Tageshöchsttemperatur prüfen und möglichst eine kühlere Tageszeit wählen."));
-  if (metrics.dryStressScore >= 35) actions.push(action(`Trockenstress: ${dryLevel}`, metrics.dryStressScore >= 55
-    ? "Bei empfindlichen Pflanzen vor dem Gießen unter der Oberfläche prüfen. Nur bei Bedarf früh oder spät gießen und örtliche Regeln beachten."
-    : "Vor routinemäßigem Gießen die Bodenfeuchte eine Fingerbreite unter der Oberfläche prüfen. Bei noch feuchtem Boden warten."));
-  if (metrics.wetStressScore >= 35) actions.push(action(`Nässestress: ${wetLevel}`, metrics.wetStressScore >= 55
-    ? "Überflutete Wege und Unterführungen meiden, Abstand zu schnell fließendem Wasser halten und lokale Hochwasserhinweise befolgen."
-    : "Routinemäßiges Gießen verschieben und Töpfe sowie sicher zugängliche Abflüsse auf stehendes Wasser prüfen."));
-  actions.push(action("Amtliche Hinweise prüfen", officialAdvice(options)));
-  return actions.slice(0, 4);
+  return actionsFor(metrics, audience, { ...options, language: "de", plain: true }).actions;
 }
 
-export function plainDecisionNoteDe(audience, { isRetrospective = false, stale = false } = {}) {
-  if (isRetrospective) return "Diese Ansicht eines vergangenen Datums dient nur der Auswertung. Sie ist keine Empfehlung für heute; der aktuelle amtliche Warnfeed beschreibt das vergangene Datum möglicherweise nicht.";
-  if (stale) return "Handlungsvorschläge sind pausiert, weil die Daten zu alt sind. Aktuelle amtliche Informationen und lokale Bedingungen prüfen.";
+export function plainDecisionNoteDe(audience, options = {}) {
+  if (options.isRetrospective) return "Diese Ansicht eines vergangenen Datums dient nur der Auswertung. Sie ist keine Empfehlung für heute; der aktuelle amtliche Warnfeed beschreibt das vergangene Datum möglicherweise nicht.";
+  if (options.stale) return pauseReason(options) + " Handlungsvorschläge sind pausiert. Aktuelle amtliche Informationen und lokale Bedingungen prüfen.";
   if (audience === "farmers") return "Diese Hinweise priorisieren Feldprüfungen. Sie legen weder Bewässerungsmengen noch Erntezeitpunkt, Behandlungen oder andere kostenintensive Maßnahmen automatisch fest.";
   if (audience === "gardeners") return "Diese Hinweise helfen bei der nächsten Prüfung. Vor einer Handlung den tatsächlichen Topf oder das Beet, den Pflanzenzustand, die Entwässerung und lokale Gießregeln beachten.";
   if (audience === "municipal") return "Diese Hinweise priorisieren Vorsorgeprüfungen. Nur die zuständige Behörde kann eine offizielle Reaktion aktivieren.";
@@ -320,5 +225,5 @@ export function technicalGuidanceForDe(metrics, audience, options = {}) {
     municipal: "HeatLens ordnet Vorsorgeprüfungen; es gibt keine amtliche Warnung heraus und aktiviert keine kommunale Reaktion.",
     residents: "Hinweise für die Bevölkerung beschränken sich auf risikoarme Handlungen. Amtliche DWD-, Gesundheits-, Katastrophenschutz- und lokale Hochwasserhinweise haben Vorrang."
   };
-  return { actions: plainActionsForDe(metrics, audience, options), note: notes[audience] || notes.residents };
+  return { ...actionsFor(metrics, audience, { ...options, language: "de" }), note: notes[audience] || notes.residents };
 }

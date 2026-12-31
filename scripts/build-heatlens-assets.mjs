@@ -26,12 +26,15 @@ export function createHeatlensPayloads({ dataset, states, districts, basins, cro
   if (basinById.size !== liveById.size || [...basinById.keys()].some((id) => !liveById.has(id))) {
     throw new Error("Snapshot basins do not match the geometry");
   }
+  const missingDistricts = new Set(districtById.keys());
   for (const record of crosswalk) {
     if (!basinById.has(String(record.HYBAS_ID)) || !districtById.has(record.NUTS_ID) ||
         !(record.overlap_km2 > 0) || !(record.district_area_km2 > 0)) {
       throw new Error("Invalid exact-area spatial crosswalk");
     }
+    missingDistricts.delete(record.NUTS_ID);
   }
+  if (missingDistricts.size) throw new Error(`Missing district area records for ${[...missingDistricts].join(", ")}`);
   const { basins: ignoredBasins, ...metadata } = dataset;
   const identity = { modelVersion: MODEL_VERSION, generatedAt: dataset.generatedAt };
   const locations = [

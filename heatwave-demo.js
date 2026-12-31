@@ -5,6 +5,8 @@ import {
   HORTICULTURE_CONTEXTS,
   LAYERS,
   MODEL_VERSION,
+  evidenceConfidence,
+  guidancePlan,
   fillColor,
   freshnessStatus,
   scoreForLayer,
@@ -1168,6 +1170,10 @@ function currentSnapshot() {
   const unit = selectedUnit();
   const metrics = metricsForUnit(unit.level, unit.id);
   const score = scoreForLayer(metrics, state.layer);
+  const warningContext = warningContextForUnit(unit);
+  const { dateKind, actionOptions } = warningContext;
+  const guidance = guidancePlan(metrics, state.audience, { ...actionOptions, dateKind, stale: state.freshness.stale });
+  const { className, comparison, hasSpread } = evidenceConfidence(metrics, { dateKind });
   return {
     schema: "heatlens-live-snapshot/v1",
     exportedAt: new Date().toISOString(),
@@ -1182,8 +1188,8 @@ function currentSnapshot() {
       freshness: state.freshness.label,
       sourceFreshness: state.sourceFreshness,
       forecastAnchor: state.liveData.forecast.dates[2],
-      guidanceStatus: metrics.available === false ? "unavailable" : state.date < berlinToday() ? "historical"
-        : state.freshness.stale ? "paused" : "current"
+      dateChanged: Boolean(state.freshness.dateChanged),
+      guidanceStatus: guidance.status
     },
     view: {
       language: state.language,
@@ -1215,8 +1221,10 @@ function currentSnapshot() {
       } : {})
     },
     risk: { score, severity: severity(score).label, metrics },
+    evidence: { status: className, temperatureComparison: comparison, ensembleSpreadAvailable: hasSpread },
+    guidance,
     officialWarnings: state.liveData.warnings,
-    warningContext: warningContextForUnit(unit),
+    warningContext,
     boundary: "Live model inputs with an uncalibrated screening index; not an official warning, clinical tool, or agronomic instruction."
   };
 }
@@ -1376,5 +1384,14 @@ window.addEventListener("online", resumeChecks);
 window.addEventListener("pageshow", resumeChecks);
 window.setInterval(resumeChecks, 60_000);
 
+function revealReference() {
+  const id = window.location.hash.slice(1);
+  if (id !== "method" && id !== "data") return;
+  const section = document.getElementById(id);
+  const disclosure = section?.querySelector("details.reference-disclosure");
+  if (disclosure) disclosure.open = true;
+}
+window.addEventListener("hashchange", revealReference);
+revealReference();
 applyDocumentLanguage(document, state.language);
 loadApplication();

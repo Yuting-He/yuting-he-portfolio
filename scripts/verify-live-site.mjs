@@ -12,19 +12,21 @@ import { requestRecovery } from "./release-clock.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const VERIFIED_FRONTEND_FILES = Object.freeze([
+  "heatlens-case.css", "heatlens-case.js",
   "heatwave-demo.js", "heatwave-model.js", "heatwave-state.js", "heatwave-warnings.js", "heatwave-data.js",
-  "heatwave-freshness.js", "heatwave-navigation.js",
+  "heatwave-freshness.js", "heatwave-navigation.js", "heatwave-guidance.js",
   "heatwave-controls.js", "heatwave-spatial.js", "heatwave-results.js", "heatwave-i18n.js",
   "heatwave-language.js", "heatwave-language-de.js", "heatwave-demo.css", "styles.css", "portfolio.js",
   "assets/portfolio/munich-overlap.svg"
 ]);
 export const VERIFIED_BINARY_FILES = Object.freeze([
+  "assets/portfolio/heatlens-residents.png", "assets/portfolio/heatlens-farmers.png",
   "assets/portfolio/hero-desktop.webp", "assets/portfolio/hero-mobile.webp",
   "assets/portfolio/heatlens-workbench.webp", "assets/portfolio/heatlens-workbench-small.webp",
   "assets/portfolio/gridscout-replay.webp", "assets/portfolio/gridscout-replay-small.webp",
   "assets/Yuting_He_CV.pdf"
 ]);
-const PAGES = ["index.html", "heatwave-demo.html", "watt-hackathon/index.html", "watt-hackathon/schedule.html"];
+export const PAGES = Object.freeze(["index.html", "heatwave-demo.html", "heatlens-case.html", "watt-hackathon/index.html", "watt-hackathon/schedule.html"]);
 const digestText = (text) => createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex");
 const digestBytes = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const fail = (message, { retryable = false, code = "INVALID_DEPLOYMENT" } = {}) => Object.assign(new Error(message), { retryable, code });

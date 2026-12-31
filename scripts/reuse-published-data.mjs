@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { validateCandidate } from "./validate-candidate.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateSavedSnapshot } from "./check-live-freshness.mjs";
+import { MODEL_VERSION } from "../heatwave-model.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PUBLISHED_SNAPSHOT_URL = "https://yuting-he.github.io/yuting-he-portfolio/assets/live/forecast.json";
@@ -133,6 +134,11 @@ async function runCheck(guard, {
         report.origin = "assembled-site";
         selected = await readRelease(siteDir, resolve(siteDir, "assets/live"), now);
         report.generatedAt = selected.dataset.generatedAt;
+        // Previous releases supply raw weather across upgrades. Only outgoing
+        // precomputed results must use the model shipped in this checkout.
+        if (selected.info.modelVersion !== MODEL_VERSION) {
+          throw new Error(`Release candidate model version ${selected.info.modelVersion} does not match ${MODEL_VERSION}`);
+        }
         if ((expectedCommit && selected.info.commit !== expectedCommit) ||
             (expectedSnapshotId && selected.info.snapshotId !== expectedSnapshotId)) {
           throw new Error("Release candidate does not match the selected commit and immutable snapshot");

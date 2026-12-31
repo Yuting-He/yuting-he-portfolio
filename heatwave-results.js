@@ -188,70 +188,62 @@ function smiClass(value) {
 }
 
 function observationText(metrics) {
-  if (Number.isFinite(metrics.dwdObservedTmaxC)) {
-    const completeDay = metrics.dwdObservationKind === "complete-day";
-    const kind = isGerman()
-      ? completeDay ? "vollständiger Tag" : "bisheriger Tagesverlauf"
-      : completeDay ? "complete-day" : "day-so-far";
+  const de = isGerman();
+  const validTime = value => Number.isFinite(Date.parse(value)) ? formatTimestamp(value) : null;
+  if (Number.isFinite(metrics.dwdObservedTmaxC) && metrics.dwdObservedStationCount > 0) {
+    const complete = metrics.dwdObservationKind === "complete-day";
+    const count = metrics.dwdObservedStationCount;
+    const when = validTime(metrics.dwdObservedAt);
+    const distance = metrics.dwdStationMaxDistanceKm;
+    const area = metrics.dwdObservedCoveragePct;
     const bias = metrics.temperatureValidationBiasC;
-    const comparison = isGerman()
-      ? completeDay ? "Modellabweichung" : "vorläufige Prognosedifferenz"
-      : completeDay ? "model bias" : "provisional forecast gap";
-    const comparisonText = Number.isFinite(bias)
-      ? `${comparison} ${bias >= 0 ? "+" : ""}${bias} °C`
-      : isGerman() ? "Validierungsvergleich nicht verfügbar" : "validation comparison unavailable";
-    if (metrics.basinCount === 1) {
-      const station = metrics.dwdStationName ? ` ${metrics.dwdStationName}` : "";
-      const distance = Number.isFinite(metrics.dwdStationDistanceKm)
-        ? isGerman() ? ` | ${metrics.dwdStationDistanceKm} km entfernt` : ` | ${metrics.dwdStationDistanceKm} km away`
-        : "";
-      return `DWD${station} ${kind} Tmax ${metrics.dwdObservedTmaxC} °C | ${comparisonText}${distance}`;
-    }
-    const errorLabel = isGerman()
-      ? completeDay ? "MAE" : "vorläufige absolute Differenz"
-      : completeDay ? "MAE" : "provisional absolute gap";
-    const coverage = metrics.dwdObservedStationCount
-      ? isGerman()
-        ? ` | ${metrics.dwdObservedStationCount} Stationen, weiteste Zuordnung ${metrics.dwdStationMaxDistanceKm} km`
-        : ` | ${metrics.dwdObservedStationCount} stations, farthest match ${metrics.dwdStationMaxDistanceKm} km`
-      : "";
-    const errorText = Number.isFinite(metrics.temperatureValidationMaeC)
-      ? ` | ${errorLabel} ${metrics.temperatureValidationMaeC} °C`
-      : "";
-    return isGerman()
-      ? `DWD-Stationszuordnung, ${kind}, Tmax ${metrics.dwdObservedTmaxC} °C, einzugsgebietsgewichtet | ${comparisonText}${errorText}${coverage}`
-      : `DWD matched-station ${kind} Tmax ${metrics.dwdObservedTmaxC} °C, basin-weighted | ${comparisonText}${errorText}${coverage}`;
+    const mae = metrics.temperatureValidationMaeC;
+    return [
+      de ? complete ? "Tagesmaximum" : "Bisheriges Tagesmaximum" : complete ? "Daily high" : "High so far",
+      `${metrics.dwdObservedTmaxC} °C`,
+      when && (de ? `Stand ${when}` : `As of ${when}`),
+      `${count} DWD ${de ? count === 1 ? "Station" : "Stationen" : count === 1 ? "station" : "stations"}`,
+      metrics.basinCount === 1 && metrics.dwdStationName,
+      Number.isFinite(distance) && (de ? `max. Entfernung ${distance} km` : `farthest match ${distance} km`),
+      Number.isFinite(area) && (de ? `${area.toFixed(1)} % der Fläche` : `${area.toFixed(1)}% of area`),
+      Number.isFinite(bias) && `${de ? "Modell minus Messwert" : "Model minus observation"} ${bias > 0 ? "+" : ""}${bias} °C`,
+      Number.isFinite(mae) && `${complete ? "MAE" : de ? "Vorläufige absolute Differenz" : "Provisional absolute gap"} ${mae} °C`
+    ].filter(Boolean).join(" | ");
   }
-  if (!Number.isFinite(metrics.dwdLatestTemperatureC) || !Number.isFinite(Date.parse(metrics.dwdObservedAt))) {
-    return isGerman()
-      ? `Für ${formatDate(state.date)} ist keine gültige Temperaturbeobachtung einer zugeordneten DWD-Station verfügbar`
-      : `No DWD matched-station temperature observation is valid for ${formatDate(state.date)}`;
-  }
-  if (metrics.basinCount === 1) {
-    const distance = Number.isFinite(metrics.dwdStationDistanceKm)
-      ? isGerman() ? ` | ${metrics.dwdStationDistanceKm} km entfernt` : ` | ${metrics.dwdStationDistanceKm} km away`
-      : "";
-    return isGerman()
-      ? `neueste DWD-Temperatur an ${metrics.dwdStationName || "zugeordneter Station"}: ${metrics.dwdLatestTemperatureC} °C am ${formatTimestamp(metrics.dwdObservedAt)}${distance}`
-      : `latest DWD ${metrics.dwdStationName || "matched station"} temperature ${metrics.dwdLatestTemperatureC} °C at ${formatTimestamp(metrics.dwdObservedAt)}${distance}`;
-  }
-  const farthestMatch = Number.isFinite(metrics.dwdStationMaxDistanceKm)
-    ? isGerman() ? ` | weiteste Einzugsgebiet-Stations-Zuordnung ${metrics.dwdStationMaxDistanceKm} km` : ` | farthest basin-station match ${metrics.dwdStationMaxDistanceKm} km`
-    : "";
-  return isGerman()
-    ? `neueste maximale DWD-Netzwerktemperatur ${metrics.dwdLatestTemperatureC} °C am ${formatTimestamp(metrics.dwdObservedAt)}${farthestMatch}`
-    : `latest DWD network temperature maximum ${metrics.dwdLatestTemperatureC} °C at ${formatTimestamp(metrics.dwdObservedAt)}${farthestMatch}`;
+  const time = validTime(metrics.dwdLatestTemperatureAt);
+  const missing = de ? "Kein passender Vergleich des Tagesmaximums." : "No matched daily high for this date.";
+  if (!Number.isFinite(metrics.dwdLatestTemperatureC) || !time) return missing;
+  return de ? `${missing} Letzter Messwert im Gebiet ${metrics.dwdLatestTemperatureC} °C am ${time}.`
+    : `${missing} Latest station context ${metrics.dwdLatestTemperatureC} °C at ${time}.`;
 }
 
-function ensembleText(metrics) {
-  if (!Number.isFinite(metrics.ensemblePeakHourTemperatureSdC)) {
-    return isGerman()
-      ? "Für dieses vergangene Datum ist keine Streuung der ICON-Ensemblemitglieder veröffentlicht"
-      : "No ICON ensemble-member dispersion is published for this retrospective date";
-  }
+function ensembleText(metrics, hasSpread) {
+  if (!hasSpread) return isGerman()
+    ? "Keine vollständigen Streuungsangaben für dieses Datum. Die Übereinstimmung ist unbekannt."
+    : "Spread is unavailable for this date. Agreement between forecasts is unknown.";
+  const models = (metrics.ensembleSources ?? [{ model: metrics.ensembleModel, members: metrics.ensembleMemberCount }])
+    .map(({ model, members }) => `${model || "ICON"} (${members} ${isGerman() ? "Mitglieder" : "members"})`).join(" + ");
   return isGerman()
-    ? `${metrics.ensembleModel} (${metrics.ensembleMemberCount} Mitglieder) | Mitglieder-SD zur heißesten mittleren Stunde ${metrics.ensemblePeakHourTemperatureSdC} °C | maximale stündliche Niederschlags-SD ${metrics.ensembleMaxHourlyPrecipitationSdMm} mm`
-    : `${metrics.ensembleModel} (${metrics.ensembleMemberCount} members) | member SD at hottest mean hour ${metrics.ensemblePeakHourTemperatureSdC} °C | max hourly precipitation member SD ${metrics.ensembleMaxHourlyPrecipitationSdMm} mm`;
+    ? `${models} | Flächenmittel der lokalen Mitglieder-SD zur heißesten mittleren Stunde ${metrics.ensemblePeakHourTemperatureSdC} °C | maximale stündliche Niederschlags-SD ${metrics.ensembleMaxHourlyPrecipitationSdMm} mm`
+    : `${models} | area mean of local member SD at hottest mean hour ${metrics.ensemblePeakHourTemperatureSdC} °C | max hourly precipitation member SD ${metrics.ensembleMaxHourlyPrecipitationSdMm} mm`;
+}
+
+function priorityText(plan, metrics) {
+  const de = isGerman();
+  const signal = {
+    heat: de ? "Hitze" : "Heat", dry: de ? "Trockenstress" : "Dry stress",
+    wet: de ? "Nässe" : "Excess water", routine: de ? "Routinekontrolle" : "Routine check"
+  }[plan.signal];
+  const reason = {
+    warning: de ? "Aktive Landeswarnung hat Vorrang." : "An active state warning comes first.",
+    jurisdiction: de ? "Zuerst Zuständigkeit und amtliche Hinweise klären." : "Check the authority and official notices first.",
+    close: de ? "Abstand bis zwei Punkte. Die gewählte Rolle bestimmt die Reihenfolge." : "Within two points of the maximum. The selected role breaks the tie.",
+    routine: de ? "Alle drei Werte liegen unter 35." : "All three signals are below 35.",
+    leading: de ? "Höchster Wert ab 35." : "Highest signal at or above 35."
+  }[plan.reason];
+  const scores = de ? `Hitze ${metrics.heatScore}, Trockenheit ${metrics.dryStressScore}, Nässe ${metrics.wetStressScore}`
+    : `Heat ${metrics.heatScore}, dry ${metrics.dryStressScore}, wet ${metrics.wetStressScore}`;
+  return [signal, scores, reason, plan.focusId && (de ? "Gewählter Schwerpunkt bleibt markiert." : "Your selected focus stays marked.")].filter(Boolean).join(" · ");
 }
 
 function ufzText(metrics) {
@@ -394,6 +386,7 @@ function renderDetails() {
         appendSignal(isGerman() ? "Amtliche Quelle" : "Official source", isGerman() ? "DWD und zuständige lokale Behörde nutzen" : "Use DWD and the responsible local authority")
       );
     }
+    elements.confidence.dataset.evidence = "unavailable";
     elements.actionList.replaceChildren();
     elements.toggleActions.hidden = true;
     elements.actionHeadingLabel.textContent = ui("suggestedActions");
@@ -406,14 +399,19 @@ function renderDetails() {
     renderTrend(unit);
     return;
   }
-  const actionOptions = warningContextForUnit(unit).actionOptions;
+  const context = warningContextForUnit(unit);
+  const actionOptions = { ...context.actionOptions, dateKind: context.dateKind, isRetrospective,
+    stale: state.freshness.stale, dateChanged: state.freshness.dateChanged, sourceStale: state.freshness.sourceStale };
   const guidance = isGerman()
     ? technicalGuidanceForDe(metrics, state.audience, actionOptions)
     : actionsFor(metrics, state.audience, actionOptions);
   const plainActions = isGerman()
     ? plainActionsForDe(metrics, state.audience, actionOptions)
     : plainActionsFor(metrics, state.audience, actionOptions);
-  const confidence = evidenceConfidence(metrics);
+  const confidence = evidenceConfidence(metrics, actionOptions);
+  const soilCoverage = metrics.dwdNfkCoverageRawPct ?? metrics.dwdNfkCoveragePct;
+  const soilPct = soilCoverage < 85 && Number(soilCoverage.toFixed(1)) === 85 ? "< 85%"
+    : new Intl.NumberFormat(isGerman() ? "de" : "en", { maximumFractionDigits: 1 }).format(soilCoverage) + "%";
   const dwdSoilDate = formatDate(state.liveData.soilMoisture.dwd.validAt.slice(0, 10));
   const waterSubject = state.audience === "gardeners"
     ? localizedProfile("plants", metrics.plant, metrics.plantLabel)
@@ -423,11 +421,11 @@ function renderDetails() {
     : localizedProfile("waterProfiles", metrics.crop, metrics.cropWaterProfileLabel);
   const fieldSignal = Number.isFinite(metrics.dwdNfkPct)
     ? isGerman()
-      ? `Ausgangswert ${dwdSoilDate}: ${waterSubject}, im Mittel ${metrics.dwdNfkPct}% nFK über 10-cm-Schichten bis ${metrics.rootDepthCm} cm | ${metrics.dwdNfkCoveragePct}% Flächenabdeckung | ${waterProfile}${state.audience === "farmers" ? ` | ${localizedProfile("soils", metrics.soil, metrics.soilLabel)}` : ""}`
-      : `baseline ${dwdSoilDate}: ${waterSubject}, mean ${metrics.dwdNfkPct}% nFK across 10 cm layers to ${metrics.rootDepthCm} cm | ${metrics.dwdNfkCoveragePct}% area coverage | ${waterProfile}${state.audience === "farmers" ? ` | ${metrics.soilLabel}` : ""}`
+      ? `Ausgangswert ${dwdSoilDate}: ${waterSubject}, im Mittel ${metrics.dwdNfkPct}% nFK über 10-cm-Schichten bis ${metrics.rootDepthCm} cm | ${soilPct} Flächenabdeckung | ${waterProfile}${state.audience === "farmers" ? ` | ${localizedProfile("soils", metrics.soil, metrics.soilLabel)}` : ""}`
+      : `baseline ${dwdSoilDate}: ${waterSubject}, mean ${metrics.dwdNfkPct}% nFK across 10 cm layers to ${metrics.rootDepthCm} cm | ${soilPct} area coverage | ${waterProfile}${state.audience === "farmers" ? ` | ${metrics.soilLabel}` : ""}`
     : isGerman()
-      ? `${waterSubject}: DWD-nFK-Ausgangswert nicht verfügbar oder unter 85% Flächenabdeckung (${metrics.dwdNfkCoveragePct}%) | ${waterProfile}`
-      : `${waterSubject}: DWD nFK baseline unavailable or below 85% area coverage (${metrics.dwdNfkCoveragePct}%) | ${waterProfile}`;
+      ? `${waterSubject}: DWD-nFK ausgeschlossen. ${soilPct} Flächenabdeckung liegt unter 85% (bis ${metrics.rootDepthCm} cm) | ${waterProfile}`
+      : `${waterSubject}: DWD nFK excluded. Area coverage ${soilPct} is below 85% (to ${metrics.rootDepthCm} cm) | ${waterProfile}`;
   const selectedContextSignal = state.audience === "farmers"
     ? isGerman()
       ? `${localizedProfile("crops", metrics.crop, metrics.cropLabel)} | ${localizedProfile("stages", metrics.stage, metrics.stageLabel)}${metrics.stageAuto ? " (aus Datum geschätzt)" : " (manuell)"} | ${localizedProfile("soils", metrics.soil, metrics.soilLabel)} | ${localizedProfile("farmGoals", metrics.farmGoal, FARM_GOALS[metrics.farmGoal].label)}`
@@ -448,7 +446,7 @@ function renderDetails() {
       ? `${localizedProfile("audiences", state.audience, AUDIENCES[state.audience])}-Screening für ${formatDate(state.date)}: ${localizedSeverity(level).toLowerCase()} bei ${localizedProfile("layers", state.layer, LAYERS[state.layer]).toLowerCase()}, basierend auf ${metrics.basinCount} beitragenden Teileinzugsgebiet${metrics.basinCount === 1 ? "" : "en"}.`
       : `${AUDIENCES[state.audience]} screening estimate for ${formatDate(state.date)}: ${level.label.toLowerCase()} ${LAYERS[state.layer].toLowerCase()} based on ${metrics.basinCount} contributing sub-basin${metrics.basinCount === 1 ? "" : "s"}.`;
   const signals = plain
-    ? (isGerman() ? plainLanguageSignalsDe : plainLanguageSignals)(metrics, state.audience, state.layer, { stale: state.freshness.stale, isRetrospective })
+    ? (isGerman() ? plainLanguageSignalsDe : plainLanguageSignals)(metrics, state.audience, state.layer, actionOptions)
         .map((signal) => appendSignal(signal.label, signal.text))
     : [
         ...(selectedContextSignal ? [appendSignal(isGerman() ? "Ausgewählter Kontext" : "Selected context", selectedContextSignal)] : []),
@@ -456,7 +454,7 @@ function renderDetails() {
           ? `Tmax ${metrics.tmaxC} \u00b0C | max. gefühlte Temperatur ${metrics.apparentMaxC} \u00b0C | Tmin ${metrics.tminC} \u00b0C`
           : `Tmax ${metrics.tmaxC} \u00b0C | feels-like max ${metrics.apparentMaxC} \u00b0C | Tmin ${metrics.tminC} \u00b0C`),
         appendSignal(isGerman() ? "Messabgleich" : "Measured check", observationText(metrics)),
-        appendSignal(isGerman() ? "Ensemblestreuung" : "Ensemble dispersion", ensembleText(metrics)),
+        appendSignal(isGerman() ? "Ensemblestreuung" : "Ensemble dispersion", ensembleText(metrics, confidence.hasSpread)),
         appendSignal(isGerman() ? "UFZ-Perzentil-Ausgangswert" : "UFZ percentile baseline", ufzText(metrics)),
         appendSignal(isGerman() ? "Pflanzenwasser-Ausgangswert" : "Plant-water baseline", `${Number.isFinite(metrics.ufzPlantAvailableWaterPct) ? `UFZ ${metrics.ufzPlantAvailableWaterPct}% nFK | ` : ""}${fieldSignal}`),
         appendSignal(isGerman() ? "Wasserprognose" : "Water forecast", isGerman()
@@ -470,6 +468,14 @@ function renderDetails() {
           ? `${confidenceLabel("de", confidence)} | ${metrics.completeness}% Vollständigkeit der Antriebsdaten | ${metrics.spatialCoverage}% exakte Überlagerung`
           : `${confidence.label} | ${metrics.completeness}% forcing completeness | ${metrics.spatialCoverage}% exact overlap`)
       ];
+  if (plain && metrics.dwdNfkExclusion) {
+    signals.push(appendSignal(isGerman() ? "Bodenwasser" : "Soil water", isGerman()
+      ? `Das Bodenprofil bis ${metrics.rootDepthCm} cm deckt nur ${soilPct} der Fläche ab. Bei weniger als 85% bleibt dieser Zusatzwert unberücksichtigt.`
+      : `The soil profile to ${metrics.rootDepthCm} cm covers ${soilPct} of this area. Below 85%, this extra water estimate is left out.`));
+  }
+  if (!plain && guidance.status === "current") {
+    signals.push(appendSignal(isGerman() ? "Reihenfolge der Hinweise" : "Why this priority", priorityText(guidance, metrics)));
+  }
   elements.signalList.replaceChildren(...signals);
   const historicalInterpretation = isGerman() ? [
     {
@@ -518,10 +524,11 @@ function renderDetails() {
       : plain
         ? plainActions
         : guidance.actions;
-  actions.sort((a, b) => Number(b.focus === true) - Number(a.focus === true));
+  elements.confidence.dataset.evidence = confidence.className;
   elements.toggleActions.hidden = actions.length < 2;
-  elements.actionList.replaceChildren(...actions.map((action) => {
+  elements.actionList.replaceChildren(...actions.map((action, index) => {
     const item = document.createElement("li");
+    item.dataset.action = action.id ?? (index === 0 ? "review.history" : "review.compare");
     item.classList.toggle("is-focused-action", action.focus === true);
     const category = document.createElement("strong");
     category.textContent = isGerman()
@@ -533,10 +540,10 @@ function renderDetails() {
     return item;
   }));
   elements.confidence.textContent = plain
-    ? (isGerman() ? plainConfidenceLabelDe : plainConfidenceLabel)(metrics, { stale: state.freshness.stale, isRetrospective })
+    ? (isGerman() ? plainConfidenceLabelDe : plainConfidenceLabel)(metrics, actionOptions)
     : `${isGerman() ? "Evidenzqualität" : "Evidence quality"}: ${confidenceLabel(state.language, confidence)}`;
   elements.decisionNote.textContent = plain
-    ? (isGerman() ? plainDecisionNoteDe : plainDecisionNote)(state.audience, { isRetrospective, stale: state.freshness.stale })
+    ? (isGerman() ? plainDecisionNoteDe : plainDecisionNote)(state.audience, actionOptions)
     : isRetrospective
     ? isGerman()
       ? "Historische Ansichten dienen nur der Auswertung und Modellbewertung. Sie dürfen nicht als heutige Hinweise für Bevölkerung, Landwirtschaft oder Kommunen gelesen werden; der geladene DWD-Feed ist kein Warnarchiv."
@@ -546,6 +553,10 @@ function renderDetails() {
       ? isGerman()
         ? `Empfohlene Schritte werden unterdrückt, weil ${staleSourceNames()} die Laufzeitgrenze für Aktualität überschreiten. Aktuelle amtliche und lokale Quellen prüfen.`
         : `Suggested actions are suppressed because ${staleSourceNames()} exceeded the runtime freshness limit. Check current official and local sources.`
+      : state.freshness.dateChanged
+      ? isGerman()
+        ? "In Berlin hat der Vorhersagetag gewechselt. Die Handlungsvorschläge bleiben bis zur nächsten Tagesprognose pausiert."
+        : "The forecast day has changed in Berlin. Actions are paused until a snapshot for the new day is available."
       : isGerman()
         ? "Empfohlene Schritte werden unterdrückt, weil der letzte gültige Datenstand veraltet ist. DWD und lokale amtliche Kanäle prüfen."
         : "Suggested actions are suppressed because the last valid source snapshot is stale. Check DWD and local official channels."

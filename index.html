@@ -101,7 +101,7 @@
               <div>
                 <p class="eyebrow">HeatLens Germany · Method</p>
                 <h4>One place, two questions</h4>
-                <p>Open Munich and keep the date fixed. A resident may want to check the heat overnight. A farmer may need to check water in the root zone. Switch between Residents and Farmers to see which observations each view brings forward.</p>
+                <p>Open Munich and keep the date fixed. Switch from Residents to Farmers. The district and weather stay the same, but the question shifts from overnight heat to water in the crop’s root zone.</p>
                 <figure id="munich-map">
                   <a class="preview" href="./heatwave-demo.html?lang=en&amp;level=district&amp;state=DE2&amp;district=DE212&amp;detail=technical" aria-label="Explore Munich district in HeatLens">
                     <img src="./assets/portfolio/munich-overlap.svg" width="540" height="328" loading="lazy" decoding="async" alt="Eight river basins intersect Munich. The largest overlap, basin 2080475400, accounts for 35.4% of the district area.">
@@ -110,10 +110,13 @@
                 </figure>
               </div>
               <div>
-                <p>I calculated the area each river basin shares with each district. Of 614 basins, 604 intersect the 400 districts in the table. The other ten have no matched area. When a basin’s data fails a local check, its area drops out of that day’s usable coverage. Below 50% coverage, HeatLens withholds the score.</p>
-                <p>The map gives a regional screening index. It cannot estimate damage to a particular property. Check the timestamps and read the official state warnings separately. If a source has expired, use the saved view to explore the method.</p>
+                <h5>How much of Munich does one basin cover?</h5>
+                <p>Eight basins overlap the district. I divided the largest overlap, 110.6 km², by Munich’s 312.0 km². That gives <strong>35.4% of the district</strong>. Across Germany, 604 of 614 basins intersect the 400 districts in the table. Ten have no matched area.</p>
+                <p>When a basin fails a local data check, its area drops out of that day’s usable coverage. The denominator stays the full district area. Below 50% coverage, HeatLens withholds the score.</p>
+                <p>This regional index cannot estimate damage to a property. Check the source times and official warnings separately.</p>
                 <div class="links">
                   <a id="munich-demo" href="./heatwave-demo.html?lang=en&amp;level=district&amp;state=DE2&amp;district=DE212&amp;detail=technical">Explore Munich ↗</a>
+                  <a href="./heatlens-case.html">Replay a forecast expiry →</a>
                   <a id="spatial-method" href="https://github.com/Yuting-He/yuting-he-portfolio/blob/main/docs/heatwave-demo-data-plan.md">Spatial method ↗</a>
                   <a href="https://github.com/Yuting-He/yuting-he-portfolio">Source ↗</a>
                 </div>
@@ -139,7 +142,7 @@
             <a class="preview" href="./watt-hackathon/index.html" aria-label="Explore the GridScout mission replay">
               <img src="./assets/portfolio/gridscout-replay.webp" srcset="./assets/portfolio/gridscout-replay-small.webp 720w, ./assets/portfolio/gridscout-replay.webp 1280w" sizes="(max-width: 759px) 94vw, 48vw" width="1280" height="900" loading="lazy" decoding="async" alt="GridScout simulation showing a report on a power line and the positions of five drones on a network map.">
             </a>
-            <figcaption>WATT challenge map · 64 line segments in Bavaria · Simulated mission</figcaption>
+            <figcaption>WATT challenge map · 64 line segments in Bavaria · Simulated mission · Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></figcaption>
           </figure>
           <details class="case">
             <summary>What a drone image can tell us</summary>
@@ -147,11 +150,20 @@
               <div>
                 <p class="eyebrow">GridScout · WATT team project</p>
                 <h4>Two lines, two kinds of evidence</h4>
-                <p>In the replay, a report of repeated movement on LINE_058 prompts a closer look. Drone 4 can take a picture while it charges nearby. Its sensors are on another line. I kept the missing readings visible, so the operator still sees “Unknown” after the image arrives.</p>
+                <p>In chapter 5, Drone 4 photographs LINE_058 while charging nearby. At T+51 minutes the image looks clear, but the drone’s sensors are on a different line. I kept the status <strong>Unknown</strong> so the operator can see which measurements are still missing.</p>
+                <p>In chapter 6, the image result lets a separate request for LINE_015 go ahead. The line lies beyond Drone 4’s viewing radius, so Drone 5 flies there to collect sensor readings and a new image.</p>
               </div>
               <div>
-                <p>Follow Drone 5 to LINE_015. Once it lands, the model can use readings from the line itself. Pause at the last chapter and open “View evidence for this step”. Compare the estimate based on sensors alone with the estimate after a clear image arrives. The estimate falls, and the recommendation remains “Continue monitoring”.</p>
-                <p>Our team used the WATT challenge network. The reports, sensor values and inspections are simulated. The probabilities would need calibration against field observations.</p>
+                <table class="replay-evidence">
+                  <caption>Simulated anomaly estimate <span>LINE_015 · T+82 minutes</span></caption>
+                  <tbody>
+                    <tr><th scope="row">Before readings</th><td>4.938%</td></tr>
+                    <tr><th scope="row">Sensors alone</th><td>0.100%</td></tr>
+                    <tr><th scope="row">Sensors + image</th><td>0.058%</td></tr>
+                  </tbody>
+                </table>
+                <p>Choose chapter 9 in the replay and open “View evidence for this step”. The estimate falls, but the recommendation remains <strong>Continue monitoring</strong>.</p>
+                <p>Our WATT team used a mapped network with simulated reports and inspections. These model probabilities have no field calibration.</p>
                 <div class="links"><a href="./watt-hackathon/index.html">Replay the mission ↗</a><a href="https://github.com/Yuting-He/yuting-he-portfolio/tree/main/watt-hackathon">Source ↗</a></div>
               </div>
             </div>
@@ -169,9 +181,9 @@
               <a class="secondary" href="./assets/Yuting_He_CV.pdf#page=2">CV, page 2 <span aria-hidden="true">↗</span></a>
             </div>
             <p class="evidence">I compared LSTM, Transformer and graph neural network models using separate tests across time and space. I also explored one-month-ahead prediction in the Neckar catchment.</p>
-            <p class="limit">In each example, the striped cells mark data kept out of training.</p>
+            <p class="limit">The diagrams illustrate the test design. Stripes mark data kept out of training.</p>
           </div>
-          <figure>
+          <figure id="validation-design" tabindex="-1">
             <svg class="validation" viewBox="0 0 540 328" role="img" aria-labelledby="validation-title validation-desc">
               <title id="validation-title">Two ways to test a drought model</title>
               <desc id="validation-desc">Each row represents one catchment. Time increases from left to right. The first example holds out the final time periods in every catchment. The second holds out one catchment for all periods. Stripes indicate held-out data.</desc>
@@ -216,11 +228,20 @@
               <div>
                 <p class="eyebrow">Study note · Mar–Jul 2025</p>
                 <h4>Can the model generalise?</h4>
-                <p>I used climate, soil, land use and terrain features to classify drought. I compared recurrent, attention-based and graph models. A model could learn the seasonal pattern of a familiar catchment yet struggle when the landscape changes.</p>
+                <p>I used climate, soil, land use and terrain features to classify drought. A model can learn the seasonal pattern of a familiar catchment yet struggle when the landscape changes. I compared recurrent, attention-based and graph models with two separate tests.</p>
+                <dl class="holdouts">
+                  <dt>Later periods</dt>
+                  <dd>Train on earlier periods and test on later ones in the same catchments.</dd>
+                  <dt>New catchment</dt>
+                  <dd>Keep a catchment out of training for all time periods, then test on that catchment.</dd>
+                </dl>
+                <a class="diagram-link" href="#validation-design">Compare the two diagrams ↑</a>
               </div>
               <div>
-                <p>Read the diagram by row. In the first example, the model learns from earlier periods and predicts later ones in the same catchments. In the second, one catchment stays out of training entirely. The striped cells show what each test asks the model to predict.</p>
-                <p>In a separate extension I used CAMELS-DE data to build a graph of the Neckar catchment and explore a one-month lead time. To compare performance, I would first check which observations were available at prediction time and whether information from the evaluation catchments could enter training through graph connections.</p>
+                <h5>One month ahead in the Neckar catchment</h5>
+                <p>In a separate extension I used CAMELS-DE data to build a graph of the Neckar catchment and explore a one-month lead time.</p>
+                <p>Before comparing performance, I would check which observations were available at prediction time, fit scaling parameters only on the training data and check whether graph connections leaked information from held-out catchments.</p>
+                <p>The diagrams show how the tests work. They give no ranking of the models.</p>
                 <div class="links"><a href="./assets/Yuting_He_CV.pdf#page=2">Project on CV, page 2 ↗</a><a href="#projects">Explore other work ↑</a></div>
               </div>
             </div>

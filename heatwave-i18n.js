@@ -185,6 +185,7 @@ const COPY = Object.freeze({
     operationalStatus: "Operational status",
     screeningOnly: "Screening only",
     methodKicker: "Decision translation model",
+    savedCase: "Replay a forecast expiry in Munich ↗",
     methodTitle: "Official signals stay official; local context makes them actionable.",
     method1Title: "Anchor forecasts in observed water state",
     method1Body: "UFZ 14-day-mean soil-moisture percentiles and daily plant-available water, DWD crop-specific nFK, RADOLAN 24-hour rain, and DWD station temperatures provide a dated baseline for 614 sub-basins.",
@@ -406,6 +407,7 @@ const COPY = Object.freeze({
     operationalStatus: "Betriebsstatus",
     screeningOnly: "Nur Screening",
     methodKicker: "Modell zur Entscheidungsübersetzung",
+    savedCase: "Fallbeispiel München: Wann läuft eine Prognose ab? (Englisch) ↗",
     methodTitle: "Amtliche Signale bleiben amtlich; lokaler Kontext macht sie handlungsrelevant.",
     method1Title: "Prognosen am beobachteten Wasserzustand verankern",
     method1Body: "UFZ-Bodenfeuchteperzentile im 14-Tage-Mittel und tägliches pflanzenverfügbares Wasser, kulturspezifische DWD-nFK, RADOLAN-Niederschlag über 24 Stunden und DWD-Stationsmessungen liefern eine datierte Ausgangslage für 614 Teileinzugsgebiete.",
@@ -487,8 +489,10 @@ const SEVERITY_LABELS = Object.freeze({
 });
 
 const CONFIDENCE_LABELS = Object.freeze({
-  en: { strong: "Stronger evidence", moderate: "Moderate evidence", limited: "Limited evidence", partial: "Partial coverage" },
-  de: { strong: "Stärkere Evidenz", moderate: "Mittlere Evidenz", limited: "Begrenzte Evidenz", partial: "Teilweise Abdeckung" }
+  de: {
+    matched: "Passende Beobachtungen", preliminary: "Vorläufige Prüfung", forecast: "Vorhersage",
+    unmatched: "Keine passende Validierung", partial: "Teilweise Abdeckung", unavailable: "Unzureichende Abdeckung"
+  }
 });
 
 function resolvedLanguage(language) {
@@ -516,7 +520,7 @@ export function severityLabel(language, level) {
 
 export function confidenceLabel(language, confidence) {
   const locale = resolvedLanguage(language);
-  return CONFIDENCE_LABELS[locale][confidence?.className] ?? confidence?.label ?? "";
+  return CONFIDENCE_LABELS[locale]?.[confidence?.className] ?? confidence?.label ?? "";
 }
 
 export function applyDocumentLanguage(document, language) {
