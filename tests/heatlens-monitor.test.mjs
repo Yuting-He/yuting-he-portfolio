@@ -7,7 +7,7 @@ import { MODEL_VERSION } from "../heatwave-model.js";
 import { validateHeatlensManifest } from "../heatwave-data.js";
 import { SOURCE_FRESHNESS_LIMIT_HOURS, SOURCE_POLICY_VERSION } from "../heatwave-freshness.js";
 import { assessOverview, createProbe, summarizeProbes, WINDOW } from "../scripts/heatlens-monitor.mjs";
-import { classifyJobs, collectRuns, summarizeRuns } from "../scripts/monitor-runs.mjs";
+import { classifyJobs, collectRuns, deploymentTiming, summarizeRuns } from "../scripts/monitor-runs.mjs";
 
 const minute = 60_000;
 const epoch = Date.parse("2026-12-31T06:20:59.747Z");
@@ -57,13 +57,18 @@ test("fixed-region observation shares the inclusive source boundary and keeps DW
   const check = assessOverview(sample, boundary);
   assert.equal(check.firstSource, "radolan");
   assert.equal(check.sourceMinutesLeft, 0);
+  assert.equal(check.guidanceMinutesLeft, 0);
+  assert.equal(check.guidanceLimit, "source");
   assert.equal(check.warningFeed, "unavailable");
   assert.equal(check.guidance, "current");
   const expired = assessOverview(sample, boundary + 1);
   assert.equal(expired.guidance, "paused");
+  assert.ok(expired.sourceMinutesLeft < 0);
+  assert.equal(expired.guidanceMinutesLeft, 0);
   assert.deepEqual(expired.staleSources, ["radolan"]);
   sample.metricsByState.DE3.residents[date].available = false;
   assert.equal(assessOverview(sample, boundary).guidance, "unavailable");
+  assert.equal(assessOverview(sample, boundary).guidanceMinutesLeft, null);
   sample.metadata.sourceFreshness.sources.radolan.maximumAgeHours = 96;
   assert.throws(() => assessOverview(sample, boundary), /Invalid source/);
 });
@@ -74,11 +79,48 @@ test("Berlin midnight clips usable time even when observations are fresh", () =>
   const midnight = Date.parse("2026-12-31T23:00:00Z");
   const status = assessOverview(sample, Date.parse(before));
   assert.equal(Date.parse(status.guidanceUntil), midnight);
+  assert.equal(status.guidanceMinutesLeft, 5);
+  assert.equal(status.sourceMinutesLeft, 480);
+  assert.equal(status.guidanceLimit, "berlin-midnight");
   const probe = { ...status, stateId: "DE3", audience: "residents", ok: true, checkedAt: before };
-  const { guidanceMinutes } = summarizeProbes([probe], midnight + 10 * minute, Date.parse(before));
+  const { guidanceMinutes, alerts } = summarizeProbes([probe], midnight + 10 * minute, Date.parse(before));
   assert.deepEqual(guidanceMinutes, { current: 5, paused: 10, unavailable: 0, unknown: 0 });
+  assert.deepEqual(alerts[0].shortWindows, ["guidance"]);
   assert.equal(assessOverview(sample, midnight).guidance, "paused");
   assert.deepEqual(assessOverview(sample, midnight).staleSources, []);
+});
+
+test("the December 31 observation replays both deadlines without crediting unobserved minutes", () => {
+  // Original log shape, with the archived timestamps from run 53028175017.
+  const probe = { stateId: "DE3", audience: "residents", ok: true, guidance: "current", dateChanged: false,
+    generatedAt: "2026-12-31T19:52:46.555Z", builtAt: "2026-12-31T19:53:45.518Z",
+    checkedAt: "2026-12-31T22:32:03.663Z", guidanceUntil: "2026-12-31T23:00:00.000Z",
+    firstSource: "radolan", sourceExpiresAt: "2027-01-01T02:50:00.000Z", sourceMinutesLeft: 257.93895 };
+  const start = Date.parse(probe.checkedAt);
+  const report = summarizeProbes([probe], start + 60 * minute, start);
+  assert.deepEqual(report.guidanceMinutes, { current: 15, paused: 0, unavailable: 0, unknown: 45 });
+  assert.deepEqual(report.alerts[0].shortWindows, ["source", "guidance"]);
+  const [release] = report.releases;
+  assert.equal(release.guidanceLimit, "berlin-midnight");
+  assert.equal(release.sourceMinutesLeft, 257.93895);
+  assert.equal(release.guidanceMinutesLeft, 27.93895);
+  const second = { ...probe, checkedAt: "2026-12-31T22:45:29.430Z", sourceMinutesLeft: 244.5095 };
+  const updated = summarizeProbes([probe, second], start + 60 * minute, start);
+  assert.equal(updated.releases.length, 1);
+  assert.equal(updated.releases[0].guidanceMinutesLeft, 27.93895);
+  assert.equal(updated.latestProbe.guidanceMinutesLeft, 14.5095);
+  assert.equal(updated.latestProbe.sourceMinutesLeft, 244.5095);
+  assert.equal(updated.guidanceMinutes.current, 27.93895);
+  assert.equal(updated.guidanceMinutes.paused, 0.4905);
+  const deployedAt = "2026-12-31T19:54:20Z";
+  const timing = deploymentTiming(release, deployedAt);
+  assert.equal(timing.sourceMinutesAtDeployment, 415 + 2 / 3);
+  assert.equal(timing.guidanceMinutesAtDeployment, 185 + 2 / 3);
+  assert.equal(timing.guidanceLimit, "berlin-midnight");
+  for (const other of [null, { ...release, guidance: "unavailable" },
+    { ...release, guidance: "paused", dateChanged: true }]) {
+    assert.equal(deploymentTiming(other, deployedAt).guidanceMinutesAtDeployment, null);
+  }
 });
 
 test("Pages-only requests validate identity, use conditional requests, and bound failure reports", async () => {
@@ -125,11 +167,14 @@ test("elapsed measurements count missing probes as unknown and clip both edges a
   assert.deepEqual(report.access, { successes: 1, attempts: 3, rate: 1 / 3, missedSlots: 1 });
   assert.equal(report.currentFraction, 19 / 60);
   assert.equal(report.unknownFraction, 35 / 60);
+  assert.equal(report.latestProbe.guidance, "unknown");
+  assert.equal(report.latestProbe.guidanceMinutesLeft, undefined);
   assert.deepEqual(report.alerts.map(item => item.issue), ["less-than-one-refresh-cycle", "consecutive-probe-failures"]);
   assert.throws(() => summarizeProbes([{ ...point(0), stateId: "DE2" }]), /target/);
   const missing = summarizeProbes([], epoch);
   assert.equal(missing.access.missedSlots, 1344);
   assert.equal(missing.access.rate, null);
+  assert.equal(missing.latestProbe, null);
   assert.equal(missing.guidanceMinutes.unknown, 20160);
 });
 
@@ -178,9 +223,11 @@ test("schedule, push, midnight retry, public verification and deployment headroo
     job("primary / build", step("refresh"), step("quality"), step("assemble", "skipped")),
     job("recover / build", step("refresh"), step("quality"), step("assemble")),
     job("recover / deploy", step("publish"), step("verify"), step("retain"))
-  ], [{ commit: "a", builtAt: at(4), firstObservedAt: at(11), sourceExpiresAt: at(120) }]);
+  ], [{ commit: "a", builtAt: at(4), firstObservedAt: at(11), sourceExpiresAt: at(120),
+    guidance: "current", guidanceUntil: at(120), guidanceLimit: "source" }]);
   assert.equal(scheduled.queueMinutes, 1);
   assert.equal(scheduled.passes[1].sourceMinutesAtDeployment, 114);
+  assert.equal(scheduled.passes[1].guidanceMinutesAtDeployment, 114);
   assert.equal(scheduled.passes[1].firstSeenMinutes, 5);
   assert.equal(scheduled.passes[1].verificationMinutes, 2);
   const pushed = classifyJobs({ ...run, event: "push" }, [

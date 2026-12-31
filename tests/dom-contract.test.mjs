@@ -98,6 +98,8 @@ test("scheduled/manual builds refresh data while normal pushes reuse saved data 
 test("site dependency graph includes transitive HeatLens modules and GridScout static assets", async () => {
   const files = await collectSiteFiles();
   for (const expected of ["portfolio.js", "assets/portfolio/munich-overlap.svg", "heatwave-model.js", "heatwave-state.js", "heatwave-warnings.js", "heatwave-language.js",
+    "heatlens-case.html", "heatlens-case.css", "heatlens-case.js",
+    "assets/portfolio/heatlens-residents.png", "assets/portfolio/heatlens-farmers.png",
     "heatwave-freshness.js", "heatwave-navigation.js",
     "heatwave-language-de.js", "heatwave-i18n.js", "heatwave-controls.js", "heatwave-data.js", "heatwave-spatial.js", "heatwave-results.js",
     "watt-hackathon/index.html", "watt-hackathon/schedule.html",

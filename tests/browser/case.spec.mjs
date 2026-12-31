@@ -45,6 +45,29 @@ test("case stays readable when scripts are disabled", async ({ browser, baseURL 
   } finally { await page.close(); }
 });
 
+test("a shared visit restores the clock and role, and the return link keeps the selected interest", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/index.html?from=cv&focus=ml#heatlens-note");
+  await page.getByRole("link", { name: "Replay a forecast expiry" }).click();
+  await expect(page).toHaveURL(/heatlens-case\.html\?focus=ml$/, { timeout: 2000 });
+  await page.getByRole("button", { name: "13:50" }).click();
+  await page.getByRole("button", { name: "Farmers" }).click();
+  const saved = new URL(page.url());
+  expect(saved.searchParams.get("visit")).toBe("13:50");
+  expect(saved.searchParams.get("role")).toBe("farmers");
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("13:50 · Guidance available");
+  await expect(page.getByRole("figure")).toContainText("Farmers · 16");
+  await page.getByRole("link", { name: "Back to the portfolio" }).click();
+  await expect(page).toHaveURL(/index\.html\?focus=ml#heatlens-note$/);
+  await expect(page.locator('[data-focus="ml"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#heatlens-note h4")).toBeInViewport();
+  await page.goto("/heatlens-case.html?focus=constructor&visit=19:20&role=invalid&return=https://example.com");
+  await expect(page.getByRole("status")).toContainText("13:51 · Guidance paused");
+  await expect(page.getByRole("figure")).toContainText("Residents · 11");
+  await expect(page.locator("header .name")).toHaveAttribute("href", "./index.html#heatlens-note");
+});
+
 test("portfolio, saved case and workbench method link both ways", async ({ page }) => {
   await page.route("https://**/*", route => route.abort());
   await page.goto("/index.html#heatlens-note");

@@ -28,6 +28,7 @@
 
   // Capture the static copy once so the default view also works without JavaScript.
   const munich = heatlens.querySelector("#munich-demo").getAttribute("href");
+  const replay = heatlens.querySelector('a[href="./heatlens-case.html"]');
   const spatialMethod = heatlens.querySelector("#spatial-method").getAttribute("href");
   const screen = heatlens.querySelector("#heatlens-screen");
   const map = heatlens.querySelector("#munich-map");
@@ -62,6 +63,7 @@
   function render(focus) {
     if (focus === current) return;
     const { projects, invitation } = paths[focus];
+    replay.setAttribute("href", "./heatlens-case.html" + (focus === "overview" ? "" : "?focus=" + focus));
     for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.focus === focus));
     if ((current === "risk") !== (focus === "risk")) {
       for (const update of variants) update(focus === "risk");

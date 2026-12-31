@@ -19,6 +19,30 @@ export const WINDOW = 14 * 24 * 60 * MINUTE;
 const iso = ms => new Date(ms).toISOString();
 const ratio = (count, total) => total ? count / total : null;
 
+// Older logs already recorded the effective deadline. Replay that timestamp
+// without assuming a fresh source also keeps the forecast day current.
+function guidanceTiming(sample, now) {
+  const generated = Date.parse(sample.generatedAt);
+  const source = Date.parse(sample.sourceExpiresAt);
+  const midnight = Number.isFinite(generated) ? nextBerlinMidnight(generated) : Infinity;
+  const ageLimit = generated + 36 * 60 * MINUTE;
+  const deadline = sample.guidanceUntil ? Date.parse(sample.guidanceUntil) : Math.min(source, midnight, ageLimit);
+  const guidanceLimit = deadline === midnight ? "berlin-midnight" : deadline === source ? "source"
+    : deadline === ageLimit ? "snapshot-age" : sample.guidanceLimit ?? "unknown";
+  const guidanceMinutesLeft = sample.guidance === "unavailable" ? null
+    : sample.guidance === "current" ? Math.max(0, (deadline - now) / MINUTE) : 0;
+  return { guidanceUntil: iso(deadline), guidanceLimit, guidanceMinutesLeft };
+}
+
+function observedStatus(item, at) {
+  if (!item.ok) return { guidance: "unknown", stage: item.stage, reason: item.reason };
+  return {
+    snapshotId: item.snapshotId, firstSource: item.firstSource, sourceExpiresAt: item.sourceExpiresAt,
+    sourceMinutesLeft: item.sourceMinutesLeft, guidance: item.guidance, dateChanged: item.dateChanged,
+    ...guidanceTiming(item, at)
+  };
+}
+
 // Only 0.8.1 shares the precise date, freshness and reference-state contract
 // used here. Inspect its saved metrics, never mix them with this checkout's
 // predictions or alter the browser's strict model-version check.
@@ -73,13 +97,13 @@ export function assessOverview({ manifest, metadata, metricsByState }, now) {
       selection.available && !Number.isFinite(selection.impactScore))) throw new Error("Invalid reference region");
   const paused = dateChanged || stale || freshnessStatus(manifest.generatedAt, now).stale;
   const sourceDeadline = Date.parse(first.expiresAt);
-  const deadline = Math.min(sourceDeadline, nextBerlinMidnight(generated), generated + 36 * 60 * MINUTE);
+  const guidance = !dateChanged && !selection.available ? "unavailable" : paused ? "paused" : "current";
   return {
     today, anchor, dateChanged, staleSources, firstSource,
     sourceTimes: Object.fromEntries(Object.entries(sources).map(([key, source]) => [key, source.validAt])),
     sourceExpiresAt: first.expiresAt, sourceMinutesLeft: (sourceDeadline - now) / MINUTE,
-    guidanceUntil: iso(deadline), warningFeed: warningFeedFreshness(metadata.warnings, now).status,
-    guidance: !dateChanged && !selection.available ? "unavailable" : paused ? "paused" : "current"
+    ...guidanceTiming({ generatedAt: manifest.generatedAt, sourceExpiresAt: first.expiresAt, guidance }, now),
+    warningFeed: warningFeedFreshness(metadata.warnings, now).status, guidance
   };
 }
 
@@ -151,6 +175,8 @@ export function summarizeProbes(samples, end = Date.now(), start = end - WINDOW)
     if (at >= start - INTERVAL && at < end) timeline.set(at, sample);
   }
   const times = [...timeline.keys()].sort((a, b) => a - b);
+  const last = times.at(-1);
+  const latest = timeline.get(last);
   const elapsed = { current: 0, paused: 0, unavailable: 0, unknown: end - start };
   const reached = new Set();
   const releases = [];
@@ -174,10 +200,12 @@ export function summarizeProbes(samples, end = Date.now(), start = end - WINDOW)
       if (item.ok && Date.parse(item.generatedAt) < lastGenerated) alerts.push({ at: item.checkedAt, issue: "data-regression" });
       if (item.ok && !reached.has(item.builtAt)) {
         reached.add(item.builtAt);
-        releases.push({ builtAt: item.builtAt, commit: item.commit, snapshotId: item.snapshotId,
-          firstObservedAt: item.checkedAt, sourceExpiresAt: item.sourceExpiresAt,
-          sourceMinutesLeft: item.sourceMinutesLeft, firstSource: item.firstSource });
-        if (item.sourceMinutesLeft < 360) alerts.push({ at: item.checkedAt, issue: "less-than-one-refresh-cycle" });
+        const timing = observedStatus(item, at);
+        releases.push({ builtAt: item.builtAt, commit: item.commit, firstObservedAt: item.checkedAt, ...timing });
+        const shortWindows = [];
+        if (Number.isFinite(item.sourceMinutesLeft) && item.sourceMinutesLeft < 360) shortWindows.push("source");
+        if (timing.guidanceMinutesLeft !== null && timing.guidanceMinutesLeft < 360) shortWindows.push("guidance");
+        if (shortWindows.length) alerts.push({ at: item.checkedAt, issue: "less-than-one-refresh-cycle", shortWindows });
       }
     }
     if (!item.ok) continue;
@@ -194,6 +222,7 @@ export function summarizeProbes(samples, end = Date.now(), start = end - WINDOW)
   }
   return {
     start: iso(start), end: iso(end), ...TARGET,
+    latestProbe: last >= start ? { checkedAt: latest.checkedAt, ok: latest.ok, ...observedStatus(latest, last) } : null,
     access: { attempts, successes, rate: ratio(successes, attempts),
       missedSlots: Math.ceil((end - start) / INTERVAL) - slots.size },
     guidanceMinutes: Object.fromEntries(Object.entries(elapsed).map(([key, duration]) => [key, duration / MINUTE])),
@@ -226,8 +255,9 @@ async function main([command, value]) {
   do {
     const sample = await probe();
     await appendFile(LOG, JSON.stringify(sample) + "\n");
-    console.log(sample.checkedAt, sample.guidance, sample.stage ?? sample.firstSource,
-      sample.reason ?? sample.sourceExpiresAt);
+    if (sample.ok) console.log(sample.checkedAt, sample.guidance, "guidance limit", sample.guidanceLimit,
+      sample.guidanceUntil, "source", sample.firstSource, sample.sourceExpiresAt);
+    else console.log(sample.checkedAt, sample.guidance, sample.stage, sample.reason);
     consecutiveFailures = sample.ok ? 0 : consecutiveFailures + 1;
     if (consecutiveFailures === 2) console.warn("Two consecutive Pages probes failed.");
     if (command === "sample") {

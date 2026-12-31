@@ -8,19 +8,34 @@ const snapshot = { sources: {
   dwdSoil: { validAt: "2026-12-29T00:00:00.000Z", maximumAgeHours: 96 }
 } };
 
-function switcher(selector, initialValue, render) {
+const query = new URLSearchParams(location.search);
+const focus = query.get("focus");
+if (["risk", "ml", "tools"].includes(focus)) {
+  for (const link of document.querySelectorAll('a[href="./index.html#heatlens-note"]')) {
+    link.setAttribute("href", "./index.html?focus=" + focus + "#heatlens-note");
+  }
+}
+
+function switcher(selector, field, param, fallback, render) {
   const group = document.querySelector(selector);
   const buttons = [...group.querySelectorAll("button")];
   const choose = active => {
     render(active);
     for (const button of buttons) button.setAttribute("aria-pressed", String(active === button));
   };
-  choose(buttons[initialValue]);
-  for (const button of buttons) button.addEventListener("click", () => choose(button));
+  choose(buttons.find(button => button.dataset[field] === query.get(param)) ?? buttons[fallback]);
+  for (const button of buttons) button.addEventListener("click", () => {
+    choose(button);
+    if (location.protocol === "file:") return;
+    const url = new URL(location.href);
+    if (button === buttons[fallback]) url.searchParams.delete(param);
+    else url.searchParams.set(param, button.dataset[field]);
+    history.replaceState(history.state, "", url);
+  });
   group.hidden = false;
 }
 
-switcher(".clock .switch", 2, button => {
+switcher(".clock .switch", "time", "visit", 2, button => {
   const time = button.dataset.time;
   const now = Date.parse("2026-12-31T" + time + ":00+01:00");
   const { sources, stale, staleSources } = runtimeSourceFreshness(snapshot, now);
@@ -40,7 +55,7 @@ switcher(".clock .switch", 2, button => {
   }
 });
 
-switcher(".roles", 0, button => {
+switcher(".roles", "role", "role", 0, button => {
   for (const figure of document.querySelectorAll(".compare figure")) {
     figure.hidden = figure.id !== button.dataset.role;
   }

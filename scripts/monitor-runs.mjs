@@ -18,6 +18,23 @@ const minutes = (start, end) => {
 };
 const ran = step => !!step?.started_at && step.conclusion !== "skipped";
 
+// Project the matching build's clocks back to deployment. A probe made only
+// after rollover cannot establish coverage for the previous day's selection.
+export function deploymentTiming(release, deployedAt) {
+  const remaining = deadline => {
+    const delta = Date.parse(deadline) - Date.parse(deployedAt);
+    return Number.isFinite(delta) ? delta / MINUTE : null;
+  };
+  const guidance = remaining(release?.guidanceUntil);
+  const eligible = release?.guidance === "current" || (release?.guidance === "paused" && release.dateChanged === false);
+  return {
+    firstSeenMinutes: minutes(deployedAt, release?.firstObservedAt),
+    sourceMinutesAtDeployment: remaining(release?.sourceExpiresAt),
+    guidanceMinutesAtDeployment: eligible && guidance !== null ? Math.max(0, guidance) : null,
+    guidanceLimit: release?.guidanceLimit ?? null
+  };
+}
+
 // Keep attempts and the two possible Berlin-day passes separate. A successful
 // rollover signal can skip both candidate assembly and deployment.
 export function classifyJobs(run, jobs, releases = []) {
@@ -49,9 +66,7 @@ export function classifyJobs(run, jobs, releases = []) {
       runMinutes: minutes(build.started_at, deploy?.completed_at ?? build.completed_at),
       deployedAt: deployed ? publish.completed_at : null,
       verificationMinutes: minutes(publish?.completed_at, verify?.completed_at),
-      firstSeenMinutes: observed ? minutes(publish.completed_at, observed.firstObservedAt) : null,
-      sourceMinutesAtDeployment: observed ?
-        (Date.parse(observed.sourceExpiresAt) - Date.parse(publish.completed_at)) / MINUTE : null
+      ...deploymentTiming(observed, publish?.completed_at)
     };
     passes.push(pass);
   }
